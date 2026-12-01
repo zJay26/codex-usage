@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/csv"
@@ -43,7 +44,6 @@ type Server struct {
 	dimensionCache       store.DimensionValues
 	sessionRowsCache     boundedCache[sessionQueryKey, []store.SessionRow]
 	sessionEstimateCache boundedCache[sessionEstimateCacheKey, []sessionEstimateResponseItem]
-	pricingRevision      atomic.Uint64
 	scanning             atomic.Bool
 }
 
@@ -96,18 +96,18 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-func (s *Server) Run(ctx context.Context) error {
+func (s *Server) Listen() (net.Listener, error) {
 	host := s.Address
 	if host == "" || host == "localhost" {
 		host = "127.0.0.1"
 	}
 	if host != "127.0.0.1" {
-		return fmt.Errorf("拒绝绑定非 loopback 地址 %q", host)
+		return nil, fmt.Errorf("拒绝绑定非 loopback 地址 %q", host)
 	}
-	listener, err := net.Listen("tcp4", net.JoinHostPort(host, strconv.Itoa(s.Port)))
-	if err != nil {
-		return err
-	}
+	return net.Listen("tcp4", net.JoinHostPort(host, strconv.Itoa(s.Port)))
+}
+
+func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	httpServer := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -309,7 +309,7 @@ func (s *Server) handleCostEstimate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := s.forEachPricingEvent(r.Context(), filter, builder.Add); err != nil {
+	if err := s.Store.WalkPricingAggregates(r.Context(), filter, builder.Add); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -394,7 +394,6 @@ func (s *Server) handlePricingOverrides(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	s.pricingRevision.Add(1)
 	s.sessionEstimateCache.clear()
 	response, err := s.pricingResponse(r.Context(), normalized)
 	if err != nil {
@@ -507,18 +506,22 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		format = "json"
 	}
 	stamp := time.Now().Format("20060102-150405")
+	// Hold the prefix until the query succeeds, including for an empty result.
+	stream := bufio.NewWriter(w)
+	wroteEvent := false
 	switch format {
 	case "csv":
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="codex-usage-`+stamp+`.csv"`)
-		w.Write([]byte{0xEF, 0xBB, 0xBF})
-		writer := csv.NewWriter(w)
+		stream.Write([]byte{0xEF, 0xBB, 0xBF})
+		writer := csv.NewWriter(stream)
 		_ = writer.Write([]string{
 			"timestamp", "machine_id", "session_id", "turn_id", "model", "source", "agent_type",
 			"project_path", "thread_title", "input", "cached_input", "cache_write_input",
 			"output", "reasoning_output", "total", "provenance", "confidence", "codex_home", "service_mode", "service_tier", "mode_source", "mode_assumed",
 		})
-		err = s.forEachEvent(r.Context(), filter, func(event model.UsageEvent) error {
+		err = s.Store.WalkEvents(r.Context(), filter, func(event model.UsageEvent) error {
+			wroteEvent = true
 			return writer.Write([]string{
 				formatTime(event.Timestamp), csvText(event.MachineID), csvText(event.SessionID),
 				csvText(event.TurnID), csvText(event.Model),
@@ -533,43 +536,43 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 				csvText(event.ServiceMode.ServiceMode), csvText(event.ServiceTier), csvText(event.ModeSource), strconv.FormatBool(event.ModeAssumed),
 			})
 		})
-		writer.Flush()
 		if err == nil {
+			writer.Flush()
 			err = writer.Error()
 		}
 	case "json":
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="codex-usage-`+stamp+`.json"`)
-		w.Write([]byte("[\n"))
-		first := true
-		encoder := json.NewEncoder(w)
+		stream.WriteString("[\n")
+		encoder := json.NewEncoder(stream)
 		encoder.SetEscapeHTML(false)
-		err = s.forEachEvent(r.Context(), filter, func(event model.UsageEvent) error {
-			if !first {
-				if _, writeErr := w.Write([]byte(",\n")); writeErr != nil {
+		err = s.Store.WalkEvents(r.Context(), filter, func(event model.UsageEvent) error {
+			if wroteEvent {
+				if _, writeErr := stream.WriteString(",\n"); writeErr != nil {
 					return writeErr
 				}
 			}
-			first = false
+			wroteEvent = true
 			return encoder.Encode(event)
 		})
-		w.Write([]byte("]\n"))
+		if err == nil {
+			_, err = stream.WriteString("]\n")
+		}
 	default:
 		http.Error(w, "format 只能是 json 或 csv", http.StatusBadRequest)
 		return
 	}
-	if err != nil {
-		// Headers may already be committed; close the stream by returning.
-		return
+	if err == nil {
+		err = stream.Flush()
 	}
-}
-
-func (s *Server) forEachEvent(ctx context.Context, filter model.Filter, fn func(model.UsageEvent) error) error {
-	return s.Store.WalkEvents(ctx, filter, fn)
-}
-
-func (s *Server) forEachPricingEvent(ctx context.Context, filter model.Filter, fn func(model.UsageEvent) error) error {
-	return s.Store.WalkPricingAggregates(ctx, filter, fn)
+	if err != nil {
+		if wroteEvent {
+			// A failed streamed download must be distinguishable from a complete export.
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Disposition")
+		writeError(w, err)
+	}
 }
 
 func compactText(value string, limit int) string {
@@ -596,18 +599,9 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 
 func parseFilter(query url.Values) (model.Filter, error) { return parseFilterIn(query, time.Local) }
 func parseFilterIn(query url.Values, loc *time.Location) (model.Filter, error) {
-	var filter model.Filter
-	var err error
-	if value := query.Get("since"); value != "" && value != "all" {
-		filter.Since, err = parseSinceIn(value, loc)
-		if err != nil {
-			return filter, fmt.Errorf("since: %w", err)
-		}
-		if isDateOnly(value) {
-			filter.SinceDate = value
-		} else if strings.EqualFold(value, "today") {
-			filter.SinceDate = time.Now().In(loc).Format("2006-01-02")
-		}
+	filter, err := SinceFilter(query.Get("since"), loc)
+	if err != nil {
+		return filter, fmt.Errorf("since: %w", err)
 	}
 	if value := query.Get("until"); value != "" {
 		filter.Until, err = parseAbsoluteTimeIn(value, loc)
@@ -681,12 +675,23 @@ func isDateOnly(value string) bool {
 	return err == nil
 }
 
-func ParseSince(value string) (time.Time, error) { return parseSince(value) }
-func ParseSinceInLocation(value string, loc *time.Location) (time.Time, error) {
-	return parseSinceIn(value, loc)
+// SinceFilter applies the same calendar-day or instant semantics to the CLI and API.
+func SinceFilter(value string, loc *time.Location) (model.Filter, error) {
+	var filter model.Filter
+	if value == "" {
+		return filter, nil
+	}
+	since, err := parseSinceIn(value, loc)
+	if err != nil {
+		return filter, err
+	}
+	filter.Since = since
+	if isDateOnly(value) || strings.EqualFold(value, "today") {
+		filter.SinceDate = since.Format("2006-01-02")
+	}
+	return filter, nil
 }
 
-func parseSince(value string) (time.Time, error) { return parseSinceIn(value, time.Local) }
 func parseSinceIn(value string, loc *time.Location) (time.Time, error) {
 	now := time.Now().In(loc)
 	switch strings.ToLower(value) {
@@ -716,9 +721,6 @@ func parseSinceIn(value string, loc *time.Location) (time.Time, error) {
 	return parseAbsoluteTimeIn(value, loc)
 }
 
-func parseAbsoluteTime(value string) (time.Time, error) {
-	return parseAbsoluteTimeIn(value, time.Local)
-}
 func parseAbsoluteTimeIn(value string, loc *time.Location) (time.Time, error) {
 	// datetime-local values have no offset: interpret them in the ledger's
 	// accounting timezone, never in the remote browser's timezone.

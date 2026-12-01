@@ -46,7 +46,7 @@ Local comparison on 2026-09-08 used the same isolated SQLite snapshot: 114,960 e
 
 These are local latency observations, not a general performance guarantee. OS disk caches were not cleared. A SHA256 over the 27 existing `usage_events` fields, ordered by ID, stayed `2e1c2eb1d8b91c456814cc54cd7cc453b15f13104d010a64ae7a01331c52edf5` after migration; the 114,960 original events remained.
 
-The final build reached health after its first schema migration in 5.87 seconds on that snapshot; subsequent fresh processes took 0.51–1.13 seconds. Hour identities use one bulk update when the historical UTC offsets have a common fractional-hour component, with a prepared-statement fallback for changing fractional offsets. Initialization allows up to one minute, including schema migration.
+The final build reached health after its first schema migration in 5.87 seconds on that snapshot; subsequent fresh processes took 0.51–1.13 seconds. The current implementation backfills hour identities in batches bounded by time-zone transitions and indexes rows that still need migration. Initialization allows up to one minute, including schema migration.
 
 ## Time zone contract
 
@@ -66,4 +66,4 @@ Parents come only from `source.subagent.thread_spawn.parent_thread_id` or schema
 
 Regression coverage includes smaller/equal/larger new-turn counters, scanner restart, copied rollouts, concurrent writers, storage rollback and retry, partial prefixes, split reader fragments, multi-model search/pricing, cross-connection cache invalidation, external pricing changes, read snapshots, DST and fractional offsets, task-tree totals/cycles/orphans, and remote-browser hourly charts. Playwright checks both the real server and synthetic tree UI, including keyboard collapse and mobile dark mode.
 
-CI runs Go tests/vet on Windows, Linux, macOS arm64 and macOS Intel. Both macOS runners also install a temporary LaunchAgent, check HTTP health, uninstall while preserving its database, reinstall, and check health again. Release builds use Go 1.26.8 and publish six explicitly named binaries plus checksums.
+CI runs the full Go tests and vet on Windows, Linux and macOS arm64. Tagged releases also run the platform and application tests on both Intel and arm64 Macs. Each release runner repeats the temporary LaunchAgent install, HTTP health check, uninstall with database retention, and reinstall three times. Release builds use Go 1.26.8 and publish six explicitly named binaries plus checksums.

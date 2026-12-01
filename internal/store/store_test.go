@@ -713,3 +713,17 @@ func TestTimeseriesKeepsIngestionLocalDateAfterTimezoneChange(t *testing.T) {
 		t.Fatalf("stored local day drifted with query timezone: %+v", points)
 	}
 }
+
+func TestFindLatestStateDBTreatsHomeAsLiteralPath(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "[work]")
+	if err := os.MkdirAll(filepath.Join(home, "state_directory.sqlite"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, "state_5.sqlite")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindLatestStateDB(home); got != file {
+		t.Fatalf("state database = %q, want %q", got, file)
+	}
+}

@@ -57,6 +57,14 @@ var messages = map[Locale]map[string]string{
 		"summary.unattributed":   "历史未归属        %s  (只属于累计，不属于所选日期)\n",
 		"scan.complete":          "扫描完成：%d 个 Home，%d 个文件，新增 %d 个事件，忽略 %d 个重复，%d 条提示，耗时 %.2fs\n",
 		"scan.unattributed":      "有 %d 个 session 的差额仅计入“历史未归属”，未伪造每日分布。\n",
+		"config.usage":           "用法: codex-usage config add-home PATH",
+		"config.added":           "已添加额外 Codex Home:",
+		"config.scan":            "运行 codex-usage scan 开始统计。",
+		"config.unknown":         "未知 config 子命令 %q",
+		"uninstall.legacyError":  "移除 %s managed stanza: %w",
+		"uninstall.purged":       "已卸载服务、工具和统计数据。",
+		"uninstall.kept":         "已卸载服务和工具。统计库保留在",
+		"uninstall.purgeHint":    "如需删除统计数据，请运行 codex-usage uninstall --purge。",
 		"install.stopOld":        "停止旧版后台服务: %w",
 		"install.stopCurrent":    "停止现有后台服务: %w",
 		"install.migrateOld":     "迁移旧版本机数据: %w",
@@ -65,7 +73,7 @@ var messages = map[Locale]map[string]string{
 		"install.oldState":       "提示：旧版状态目录仍有未识别文件，未自动删除:",
 		"install.permissions":    "警告：无法进一步收紧状态目录权限:",
 		"install.installed":      "已安装:",
-		"install.scanning":       "正在执行首次本地历史扫描（只解析 metadata 与 token_count）…",
+		"install.scanning":       "正在执行首次本地历史扫描（解析 metadata、token_count 和 token_usage_record）…",
 		"install.scanWarning":    "警告：首次扫描未完成:",
 		"install.scanDone":       "首次扫描：%d 文件，新增 %d 事件，%d 条提示。\n",
 		"install.legacyRemoved":  "已从 %s 移除旧版 codex-usage 管理的 OTel exporter；其他配置未改动。",
@@ -139,6 +147,14 @@ Boundary:
 		"summary.unattributed":   "Historical only   %s  (part of all-time totals, not the selected dates)\n",
 		"scan.complete":          "Scan complete: %d Homes, %d files, %d events added, %d duplicates ignored, %d notices, %.2fs\n",
 		"scan.unattributed":      "%d sessions have deltas counted only as historical unattributed usage; no daily distribution was invented.\n",
+		"config.usage":           "Usage: codex-usage config add-home PATH",
+		"config.added":           "Added Codex home",
+		"config.scan":            "Run codex-usage scan to import usage.",
+		"config.unknown":         "unknown config command %q",
+		"uninstall.legacyError":  "remove managed stanza in %s: %w",
+		"uninstall.purged":       "Removed the service, application and usage data.",
+		"uninstall.kept":         "Removed the service and application. The usage database is at",
+		"uninstall.purgeHint":    "To delete usage data, run codex-usage uninstall --purge.",
 		"install.stopOld":        "stop previous background service: %w",
 		"install.stopCurrent":    "stop the current background service: %w",
 		"install.migrateOld":     "migrate previous local data: %w",
@@ -147,7 +163,7 @@ Boundary:
 		"install.oldState":       "Note: unrecognized files remain in the previous state directory and were not deleted:",
 		"install.permissions":    "Warning: could not further restrict the state directory:",
 		"install.installed":      "Installed:",
-		"install.scanning":       "Running the first local history scan (metadata and token_count only)…",
+		"install.scanning":       "Running the first local history scan (metadata, token_count and token_usage_record)…",
 		"install.scanWarning":    "Warning: first scan did not complete:",
 		"install.scanDone":       "First scan: %d files, %d events added, %d notices.\n",
 		"install.legacyRemoved":  "Removed the legacy codex-usage managed OTel exporter from %s; all other configuration was left unchanged.",
@@ -202,6 +218,8 @@ func Detect(explicit, environment, system string) (Locale, error) {
 	if locale, ok := Normalize(environment); ok {
 		return locale, nil
 	}
+	system, _, _ = strings.Cut(system, ".")
+	system, _, _ = strings.Cut(system, "@")
 	if locale, ok := Normalize(system); ok {
 		return locale, nil
 	}
@@ -221,5 +239,3 @@ func (locale Locale) Text(key string, args ...any) string {
 	}
 	return fmt.Sprintf(format, args...)
 }
-
-func Catalogs() map[Locale]map[string]string { return messages }

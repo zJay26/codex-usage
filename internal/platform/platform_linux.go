@@ -30,7 +30,6 @@ func InstallService(executable, stateDir string) (ServiceResult, error) {
 	unitPath := filepath.Join(unitDir, "codex-usage.service")
 	unit := `[Unit]
 Description=Codex Usage local JSONL analytics service
-After=default.target
 
 [Service]
 Type=simple
@@ -92,7 +91,7 @@ func LockDown(path string) error { return os.Chmod(path, 0o700) }
 
 func SetPrivateUmask() { syscall.Umask(0o077) }
 
-func UninstallService(_ string, stateDir string) error {
+func UninstallService(executable string, stateDir string) error {
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		_, _ = exec.Command("systemctl", "--user", "disable", "--now", "codex-usage.service").CombinedOutput()
 	}
@@ -105,18 +104,7 @@ func UninstallService(_ string, stateDir string) error {
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		_, _ = exec.Command("systemctl", "--user", "daemon-reload").CombinedOutput()
 	}
-	if pid, err := ReadPID(stateDir); err == nil && pid != os.Getpid() {
-		executable, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
-		if filepath.Base(executable) == "codex-usage" {
-			process, findErr := os.FindProcess(pid)
-			if findErr != nil {
-				return findErr
-			}
-			_ = process.Signal(syscall.SIGTERM)
-		}
-	}
-	_ = os.Remove(filepath.Join(stateDir, "codex-usage.pid"))
-	return nil
+	return stopLinuxPIDFile(filepath.Join(stateDir, "codex-usage.pid"), executable)
 }
 
 func StopPreviousService(previous PreviousService) error {
@@ -134,15 +122,21 @@ func StopPreviousService(previous PreviousService) error {
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		_, _ = exec.Command("systemctl", "--user", "daemon-reload").CombinedOutput()
 	}
-	if pid, err := readPIDFile(previous.PIDPath); err == nil && pid != os.Getpid() {
-		executable, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
-		if filepath.Base(executable) == filepath.Base(previous.Executable) {
-			if process, findErr := os.FindProcess(pid); findErr == nil {
-				_ = process.Signal(syscall.SIGTERM)
-			}
-		}
+	return stopLinuxPIDFile(previous.PIDPath, previous.Executable)
+}
+
+func stopLinuxPIDFile(path, executable string) error {
+	pid, err := readPIDFile(path)
+	if os.IsNotExist(err) {
+		return nil
 	}
-	if err := os.Remove(previous.PIDPath); err != nil && !os.IsNotExist(err) {
+	if err != nil {
+		return err
+	}
+	if err := stopLinuxProcess(pid, executable); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil

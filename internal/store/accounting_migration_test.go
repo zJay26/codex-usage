@@ -95,3 +95,39 @@ func TestCounterScopeMigrationPreservesHistoryAndRequiresExplicitRebuild(t *test
 		}
 	}
 }
+
+func TestUpgradeBeforeCalendarColumnsPreservesLedger(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "usage.sqlite")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.InsertEvent(ctx, model.UsageEvent{ID: "old", SessionID: "old", Usage: model.TokenUsage{Input: 10, Total: 10}, Provenance: model.ProvenanceSessionJSONL}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"DROP INDEX idx_events_provenance_local_date",
+		"ALTER TABLE usage_events DROP COLUMN local_date",
+		"ALTER TABLE usage_events DROP COLUMN local_hour",
+		"DROP INDEX idx_warnings_kind_path",
+		"UPDATE meta SET value='1' WHERE key='schema_version'",
+	} {
+		if _, err := st.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	summary, err := st.Summary(ctx, model.Filter{})
+	if err != nil || summary.GrandTotal != 10 || !summary.CoverageIncomplete {
+		t.Fatalf("retained ledger: %+v, %v", summary, err)
+	}
+}

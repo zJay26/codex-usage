@@ -14,6 +14,7 @@ let codexHomeDir;
 let testBinaryDir;
 let baseURL;
 let dashboardURL;
+let hourlyFixtureDay;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function findFreePort() {
@@ -46,20 +47,18 @@ async function buildTestBinary() {
 }
 
 test.beforeAll(async () => {
+  test.setTimeout(180_000);
   const binary = process.env.CODEX_USAGE_BIN || await buildTestBinary();
   stateDir = await mkdtemp(path.join(tmpdir(), "codex-usage-e2e-"));
   const port = await findFreePort();
   codexHomeDir = await mkdtemp(path.join(tmpdir(), "codex-usage-codex-home-"));
   const codexHome = codexHomeDir;
-  // The hourly assertions target the current hour; if the suite would straddle
-  // an hour boundary, wait it out instead of failing intermittently.
-  const clock = new Date();
-  const msToNextHour = 3_600_000 - (clock.getMinutes() * 60_000 + clock.getSeconds() * 1_000 + clock.getMilliseconds());
-  if (msToNextHour < 150_000) await delay(msToNextHour + 1_000);
   const now = new Date();
-  const currentHour = new Date(now);
-  currentHour.setMinutes(0, 0, 0);
-  const previousHourTimestamp = new Date(currentHour.getTime() - 30 * 60_000).toISOString();
+  const completedDay = new Date(now);
+  completedDay.setUTCDate(now.getUTCDate() - 1);
+  completedDay.setUTCHours(22, 30, 0, 0);
+  const previousHourTimestamp = completedDay.toISOString();
+  hourlyFixtureDay = previousHourTimestamp.slice(0, 10);
   const sessionDir = path.join(codexHome, "sessions", String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0"));
   await mkdir(sessionDir, { recursive: true });
   const timestamp = now.toISOString();
@@ -95,6 +94,7 @@ test.beforeAll(async () => {
     env: {
       ...process.env,
       CODEX_USAGE_HOME: stateDir,
+      CODEX_USAGE_TIMEZONE: "UTC",
       CODEX_HOME: codexHome
     },
     stdio: "ignore",
@@ -496,10 +496,23 @@ test("navigation, month drill-down, filter chips, pricing, and scan feedback wor
   await expect(page.locator(".session-row")).toHaveCount(1);
   await page.locator("#sessionSearch").fill("no-such-session");
   await expect(page.getByText("没有匹配的 Session")).toBeVisible();
+  await page.locator("#exportButton").click();
+  for (const [selector, format] of [["#exportJson", "json"], ["#exportCsv", "csv"]]) {
+    const href = new URL(await page.locator(selector).getAttribute("href"), baseURL);
+    expect(href.searchParams.get("q")).toBe("no-such-session");
+    expect(href.searchParams.get("format")).toBe(format);
+    const response = await page.request.get(href.href);
+    if (format === "json") expect(await response.json()).toEqual([]);
+    else expect((await response.text()).trim().split("\n")).toHaveLength(1);
+  }
+  await page.locator("#exportDialog [data-close]").first().click();
   await page.locator("#sessionSearchClear").click();
   await expect(page.locator(".session-row")).toHaveCount(1);
 
   await page.locator(".session-filter").click();
+  await expect(page.locator(".filter-chip")).toContainText("Session · e2e-session");
+  await page.locator("#filterButton").click();
+  await page.locator("#applyFilters").click();
   await expect(page.locator(".filter-chip")).toContainText("Session · e2e-session");
   await expect(page.locator(".session-filter")).toHaveText("取消");
   await page.locator(".session-filter").click();
@@ -616,7 +629,8 @@ test("mobile, tablet, themes, and reduced motion avoid page overflow", async ({ 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(dashboardURL, { waitUntil: "networkidle" });
   await page.locator("#usageTrendPanel").getByRole("tab", { name: "每小时" }).click();
-  await expect(page.locator("#hourlyPoints .hour-point")).toHaveCount(await page.evaluate(() => new Date().getHours() || 24));
+  await page.locator("#hourlyDatePicker").fill(hourlyFixtureDay);
+  await expect(page.locator("#hourlyPoints .hour-point")).toHaveCount(24);
   await expect.poll(() => page.locator(".hourly-chart-scroll").evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
   await page.getByRole("tab", { name: "明细" }).click();
   await expect(page.getByRole("heading", { name: "Session 明细" })).toBeVisible();
@@ -743,6 +757,9 @@ test("remote browser uses the ledger timezone and keeps hourly usage", async ({ 
   try {
     await page.goto(dashboardURL, {waitUntil:"networkidle"});
     await page.locator("#usageTrendPanel").getByRole("tab",{name:"每小时"}).click();
+    await page.locator("#hourlyDatePicker").fill(hourlyFixtureDay);
+    await expect(page.locator("#hourlyPoints .hour-point")).toHaveCount(24);
+    await page.locator('[data-hour-point="22"]').click();
     await expect(page.locator("#hourlyTotal")).toHaveText("60");
     const status = await (await page.request.get(`${baseURL}/api/v1/status`)).json();
     await expect(page.locator("#measurementTimezone")).toContainText(status.status.accounting_timezone);
@@ -962,4 +979,51 @@ test("discovery warnings explain unavailable sources in both locales", async ({ 
     await expect(page.locator("#warningList code")).toHaveText([missing, schema]);
     await expect(page.locator("#warningList .warning-row")).toHaveCount(2);
   }
+});
+
+test("calendar ranges advance on an idle ledger in its accounting timezone", async ({ browser }) => {
+  const context = await browser.newContext({ timezoneId: "Pacific/Honolulu" });
+  try {
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date("2026-07-01T00:30:00Z"));
+    await page.goto(dashboardURL, { waitUntil: "networkidle" });
+    const month = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname === "/api/v1/cost-estimate" && url.searchParams.get("since") === "2026-07-01";
+    });
+    await page.locator('.primary-nav [data-view="daily"]').click();
+    await month;
+    await page.locator('.primary-nav [data-view="overview"]').click();
+    await page.locator('[data-overview-range="today"]').click();
+    const tomorrow = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname === "/api/v1/summary" && url.searchParams.get("since") === "2026-07-02";
+    });
+    await page.clock.setFixedTime(new Date("2026-07-02T00:30:00Z"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await tomorrow;
+  } finally {
+    await context.close();
+  }
+});
+
+test("update settings recover after a failed status read or rejected install", async ({ page }) => {
+  let ready = false;
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/api/v1/updates**", (route) => {
+    if (!ready) return route.fulfill({ status: 503, json: { error: "temporarily unavailable" } });
+    if (route.request().url().endsWith("/install")) return route.fulfill({ status: 409, json: { error: "version changed" } });
+    return route.fulfill({ json: { current_version: "2.6.0", latest_version: "2.7.0", available: true, can_install: true, auto_check: true } });
+  });
+  await page.goto(dashboardURL, { waitUntil: "networkidle" });
+  await page.locator("#updateButton").click();
+  await expect(page.locator("#autoCheckUpdates")).toBeDisabled();
+  ready = true;
+  await page.locator("#checkUpdates").click();
+  await expect(page.locator("#autoCheckUpdates")).toBeEnabled();
+  await page.locator("#installUpdate").click();
+  await expect(page.locator("#toast")).toContainText("version changed");
+  await expect(page.locator("#installUpdate")).toBeEnabled();
+  expect(errors).toEqual([]);
 });

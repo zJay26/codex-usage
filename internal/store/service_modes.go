@@ -146,7 +146,7 @@ func (s *Store) PutTurnModes(ctx context.Context, items []TurnMode) error {
 					continue
 				}
 				if old.ServiceMode != m.ServiceMode {
-					m.ServiceMode, m.ServiceTier, m.ModeSource = model.ModeUnknown, "", m.ModeSource+"_conflict"
+					m.ServiceMode, m.ServiceTier, m.ModeSource = model.ModeUnknown, "", strings.TrimSuffix(m.ModeSource, "_conflict")+"_conflict"
 				} else if old.ServiceTier == m.ServiceTier && old.ModeSource == m.ModeSource {
 					continue
 				}

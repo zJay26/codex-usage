@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -286,11 +287,12 @@ func TestMigratePreviousStateArchivesParallelConfigAndBackups(t *testing.T) {
 	}
 }
 
-func TestLoadOverridesFromBeforeGPT62Pricing(t *testing.T) {
+func TestLoadOverridesFromBeforeCatalogPricing(t *testing.T) {
 	dir := t.TempDir()
 	paths := Paths{StateDir: dir, ConfigPath: filepath.Join(dir, "config.json")}
 	const previous = `{"pricing_overrides":{
-		" GPT-6.2-SOL ":{"alias_of":"gpt-6.1-sol"},
+		"gpt-6.1-sol":{"alias_of":"gpt-6-sol"},
+        " GPT-6.2-SOL ":{"alias_of":"gpt-6.1-sol"},
 		"gpt-6.2-astra-2026-11-17":{"alias_of":"gpt-6-astra"},
 		"my-model":{"alias_of":"gpt-6.1-sol"}
 	}}`
@@ -320,7 +322,7 @@ func TestPricingOverridesRoundTripWithoutChangingOtherSettings(t *testing.T) {
 			"CODEX-AUTO-REVIEW": {AliasOf: "GPT-5.6-LUNA"},
 		},
 	}
-	if err := Save(paths, cfg); err != nil {
+	if _, err := Update(paths, func(current *Config) { *current = cfg }); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := Load(paths)
@@ -378,5 +380,75 @@ func TestLoadRejectsInvalidPricingOverride(t *testing.T) {
 	}
 	if _, err := Load(paths); err == nil {
 		t.Fatal("expected invalid pricing override to be rejected")
+	}
+}
+
+func TestLegacyMarkersInsideUserValuesArePreserved(t *testing.T) {
+	const userValues = "description = \"\"\"\r\n" + legacyManagedBegin + "\r\nnotes\r\n" + legacyManagedEnd + "\r\n\"\"\"\r\n" +
+		"value = 3  " + legacyManagedBegin + "\r\n\r\n"
+	for _, managed := range []string{"", previousManagedBegin() + "\r\nold = 1\r\n" + previousManagedEnd() + "\r\n" +
+		legacyManagedBegin + "\r\nnew = 2\r\n" + legacyManagedEnd + "\r\n"} {
+		path := CodexConfigPath(t.TempDir())
+		if err := os.WriteFile(path, []byte(managed+userValues), 0600); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := RemoveLegacyManagedOTel(filepath.Dir(path))
+		if err != nil || changed != (managed != "") {
+			t.Fatalf("changed=%v: %v", changed, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != userValues {
+			t.Fatalf("user config changed: %q, %v", data, err)
+		}
+	}
+}
+
+func TestMigrationRejectsOrphanTargetWAL(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "old.sqlite"), filepath.Join(dir, "new.sqlite")
+	for _, file := range []string{from, to + "-wal"} {
+		if err := os.WriteFile(file, []byte("existing"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if moved, err := moveDatabaseSet(from, to); moved || err == nil {
+		t.Fatalf("moved=%t err=%v", moved, err)
+	}
+	for _, file := range []string{from, to + "-wal"} {
+		if data, err := os.ReadFile(file); err != nil || string(data) != "existing" {
+			t.Fatalf("modified %s: %v", file, err)
+		}
+	}
+	if _, err := os.Stat(to); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected target: %v", err)
+	}
+}
+
+func TestConcurrentAddHome(t *testing.T) {
+	if dir := os.Getenv("CODEX_USAGE_TEST_ADD_HOME_DIR"); dir != "" {
+		paths := Paths{StateDir: dir, ConfigPath: filepath.Join(dir, "config.json")}
+		if _, err := AddHome(paths, os.Getenv("CODEX_USAGE_TEST_ADD_HOME_PATH")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	dir := t.TempDir()
+	children := make([]*exec.Cmd, 6)
+	for i := range children {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestConcurrentAddHome$")
+		cmd.Env = append(os.Environ(), "CODEX_USAGE_TEST_ADD_HOME_DIR="+dir, "CODEX_USAGE_TEST_ADD_HOME_PATH="+t.TempDir())
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		children[i] = cmd
+	}
+	for _, child := range children {
+		if err := child.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := Load(Paths{StateDir: dir, ConfigPath: filepath.Join(dir, "config.json")})
+	if err != nil || len(cfg.ExtraCodexHomes) != len(children) {
+		t.Fatalf("saved %d of %d homes: %v", len(cfg.ExtraCodexHomes), len(children), err)
 	}
 }

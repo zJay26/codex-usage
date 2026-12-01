@@ -434,11 +434,11 @@ func TestPricingOverrideValidationAndBodyLimit(t *testing.T) {
 
 func TestParseSince(t *testing.T) {
 	for _, value := range []string{"today", "7d", "2w", "12h", "2026-07-30", "2026-07-30T01:02:03Z"} {
-		if _, err := ParseSince(value); err != nil {
+		if _, err := SinceFilter(value, time.Local); err != nil {
 			t.Fatalf("%s: %v", value, err)
 		}
 	}
-	if _, err := ParseSince("banana"); err == nil {
+	if _, err := SinceFilter("banana", time.Local); err == nil {
 		t.Fatal("expected invalid since error")
 	}
 }
@@ -484,5 +484,24 @@ func TestCSVTextNeutralizesSpreadsheetFormulas(t *testing.T) {
 	}
 	if got := csvText(`C:\work\project`); got != `C:\work\project` {
 		t.Fatalf("ordinary path changed: %q", got)
+	}
+}
+
+func TestExportReportsFailedRead(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "ledger.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	handler := (&Server{Store: st}).Handler()
+	for _, format := range []string{"json", "csv"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/export?format="+format, nil))
+		if response.Code != http.StatusInternalServerError || response.Header().Get("Content-Disposition") != "" ||
+			!json.Valid(response.Body.Bytes()) {
+			t.Fatalf("%s returned %d: %q", format, response.Code, response.Body.String())
+		}
 	}
 }

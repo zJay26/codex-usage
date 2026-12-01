@@ -24,7 +24,7 @@ func (s *Scanner) backfillJSONLModes(ctx context.Context, home, path string, cur
 	}
 	start := int64(0)
 	if cursor.ForkedFromID != "" {
-		inspection, err := s.inspectRollout(ctx, path)
+		inspection, err := s.inspectRollout(ctx, path, cursor.Size)
 		if err != nil {
 			return err
 		}
@@ -252,8 +252,12 @@ func parseDiagnosticMode(body string) (string, model.ServiceMode, bool) {
 // Run after JSONL ingestion, in the existing background scan. Each bounded batch
 // commits only mode metadata; SQLite readers continue serving the dashboard.
 func (s *Scanner) scanDiagnosticModes(ctx context.Context, home string) {
-	paths, _ := filepath.Glob(filepath.Join(home, "logs_*.sqlite"))
-	for _, path := range paths {
+	entries, _ := os.ReadDir(home)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "logs_") || !strings.HasSuffix(entry.Name(), ".sqlite") {
+			continue
+		}
+		path := filepath.Join(home, entry.Name())
 		progress, err := s.Store.DiagnosticCursor(ctx, path)
 		if err != nil {
 			continue

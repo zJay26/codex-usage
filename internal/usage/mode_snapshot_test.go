@@ -55,11 +55,24 @@ func TestModeBackfillLocalSnapshot(t *testing.T) {
 	if beforeHash != afterHash || before.Usage != after.Usage || before.EventCount != after.EventCount {
 		t.Fatal("backfill altered original ledger")
 	}
+	type sample struct {
+		SessionID string `json:"session_id"`
+		TurnID    string `json:"turn_id"`
+	}
+	var expected []sample
+	if raw := os.Getenv("CODEX_USAGE_AUDIT_SAMPLES"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &expected); err != nil {
+			t.Fatalf("invalid CODEX_USAGE_AUDIT_SAMPLES: %v", err)
+		}
+	}
 	samples := []map[string]any{}
-	for _, pair := range [][2]string{{"01a07bb1-dfa0-7423-8eb2-3db0c8a7dffa", "01a07bb3-8bd7-7e12-88c6-c25d6534930d"}, {"01a07bb3-9940-7180-8aaf-940fa61e299d", "01a07bb3-c1e2-71d2-b4cc-4b03bd83d094"}, {"01a07bb4-68f1-7ed1-bd38-f9f6663ddbeb", "01a07bb4-7f79-7dc0-b341-9d01514644ad"}} {
+	for _, pair := range expected {
+		if pair.SessionID == "" || pair.TurnID == "" {
+			t.Fatal("each audit sample needs session_id and turn_id")
+		}
 		var total int64
-		if err := st.WalkEvents(ctx, model.Filter{SessionID: pair[0]}, func(e model.UsageEvent) error {
-			if e.TurnID == pair[1] {
+		if err := st.WalkEvents(ctx, model.Filter{SessionID: pair.SessionID}, func(e model.UsageEvent) error {
+			if e.TurnID == pair.TurnID {
 				if e.ServiceMode.ServiceMode != model.ModeFast {
 					t.Fatalf("sample not fast: %+v", e.ServiceMode)
 				}
@@ -72,9 +85,12 @@ func TestModeBackfillLocalSnapshot(t *testing.T) {
 		if total == 0 {
 			t.Fatal("missing expected sample")
 		}
-		samples = append(samples, map[string]any{"session_id": pair[0], "turn_id": pair[1], "fast_tokens": total})
+		samples = append(samples, map[string]any{"session_id": pair.SessionID, "turn_id": pair.TurnID, "fast_tokens": total})
 	}
-	progress, _ := st.DiagnosticProgress(ctx)
+	progress, err := st.DiagnosticProgress(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range progress {
 		if p.State != "complete" {
 			t.Fatalf("incomplete diagnostics: %+v", p)

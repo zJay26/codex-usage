@@ -59,7 +59,7 @@ func TestUpdateRealServicePreservesStatistics(t *testing.T) {
 	listener.Close()
 	cfg := config.Default()
 	cfg.Port = port
-	if err = config.Save(paths, cfg); err != nil {
+	if _, err = config.Update(paths, func(current *config.Config) { *current = cfg }); err != nil {
 		t.Fatal(err)
 	}
 	if err = config.EnsureStateMarker(paths); err != nil {
@@ -119,6 +119,14 @@ func TestUpdateRealServicePreservesStatistics(t *testing.T) {
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	if err = waitUpdateHealth(base+"/healthz", "2.4.1"); err != nil {
 		t.Fatal(err)
+	}
+	duplicateCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(duplicateCtx, paths.InstalledEXE, "serve").Run(); err == nil || duplicateCtx.Err() != nil {
+		t.Fatalf("second server on the same port: %v (context: %v)", err, duplicateCtx.Err())
+	}
+	if pid, err := platform.ReadPID(stateDir); err != nil || pid != old.Process.Pid {
+		t.Fatalf("second server disturbed the running PID: %d, %v", pid, err)
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
 	checkTotal := func() bool {

@@ -111,6 +111,16 @@ func NewBuilder(overrides map[string]Override) (*Builder, error) {
 	}, nil
 }
 
+func (b *Builder) AddToSummary(event model.UsageEvent) error {
+	evaluated, err := evaluateWithBasis(event, b.overrides, b.basis)
+	if err != nil {
+		return err
+	}
+	return b.summary.add(evaluated)
+}
+
+func (b *Builder) Summary() Estimate { return b.summary.estimate() }
+
 func (b *Builder) Add(event model.UsageEvent) error {
 	evaluated, err := evaluateWithBasis(event, b.overrides, b.basis)
 	if err != nil {
@@ -157,7 +167,7 @@ func (b *Builder) Report() Report {
 	points := make([]ReportPoint, 0, len(pointKeys))
 	for _, key := range pointKeys {
 		item := b.points[key]
-		pointTime, _ := time.ParseInLocation("2006-01-02", key, time.UTC)
+		pointTime, _ := time.Parse("2006-01-02", key)
 		points = append(points, ReportPoint{
 			Date: key, Time: pointTime,
 			Usage: item.usage, Modes: item.modes, Estimate: item.estimate(),
@@ -234,17 +244,12 @@ func FillDaily(report Report, since, until, now time.Time, locations ...*time.Lo
 		}
 		points = append(points, ReportPoint{
 			Date:     date,
-			Time:     day.UTC(),
+			Time:     time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC),
 			Estimate: aggregate{}.estimate(),
 		})
 	}
 	report.Points = points
 	return report, nil
-}
-
-func localDay(value time.Time) time.Time {
-	local := value.In(time.Local)
-	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
 }
 
 func evaluateEvent(event model.UsageEvent, overrides map[string]Override) (evaluatedEvent, error) {

@@ -9,7 +9,13 @@
   const dialog = $("#updateDialog");
 
   function render() {
-    if (!status) return;
+    if (!status) {
+      for (const id of ["autoCheckUpdates", "installUpdate", "updateDownloadDir", "saveUpdateDirectory",
+        "resetUpdateDirectory", "openUpdateDirectory", "copyUpdateDirectory"]) {
+        document.getElementById(id).disabled = true;
+      }
+      return;
+    }
     $("#updateCurrent").textContent = `v${status.current_version}`;
     $("#updateLatest").textContent = status.latest_version ? `v${status.latest_version}` : "—";
     $("#autoCheckUpdates").checked = status.auto_check;
@@ -57,7 +63,9 @@
   }
 
   async function action(endpoint, body) {
-    const previousAutoCheck = status?.auto_check;
+    if (pending) return;
+    if (!status) return refresh();
+    const previousAutoCheck = status.auto_check;
     if (endpoint === "preferences" && Object.hasOwn(body, "auto_check")) status.auto_check = body.auto_check;
     generation++;
     pending = true;
@@ -67,7 +75,7 @@
       if (endpoint === "preferences" && Object.hasOwn(body, "download_dir")) { directoryDirty = false; toast(t("update.directorySaved")); }
     } catch (error) {
       if (endpoint === "preferences") status.auto_check = previousAutoCheck;
-      if (endpoint === "install") status.phase = "installing";
+      if (endpoint === "install" && !error.status) status.phase = "installing";
       toast(error.message, true);
     } finally { pending = false; render(); schedule(); }
   }
@@ -91,5 +99,6 @@
   });
   window.addEventListener("codex-usage-locale-change", render);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); else schedule(); });
+  render();
   refresh();
 })();

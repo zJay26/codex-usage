@@ -11,12 +11,11 @@ import (
 
 type recordError struct{ error }
 
-func (s *Scanner) scanFile(ctx context.Context, home, path string, meta model.SessionInfo, info os.FileInfo) (fileScanResult, error) {
+func (s *Scanner) scanFile(ctx context.Context, home, path string, meta model.SessionInfo) (fileScanResult, error) {
 	var result fileScanResult
 	err := s.Store.Ingest(ctx, func(tx *store.Store) error {
 		worker := &Scanner{Store: tx, MaxRelevantRecord: s.MaxRelevantRecord, Now: s.Now}
-		var err error
-		info, err = os.Stat(path)
+		info, err := os.Stat(path)
 		if err != nil {
 			return err
 		}

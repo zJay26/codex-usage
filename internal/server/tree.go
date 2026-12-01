@@ -196,11 +196,11 @@ func (s *Server) priceTree(ctx context.Context, data *store.Store, filter model.
 			builders[item.SessionID] = b
 			ids = append(ids, item.SessionID)
 		}
-		if err := data.WalkSessionPricingAggregates(ctx, filter, ids, func(event model.UsageEvent) error { return builders[event.SessionID].Add(event) }); err != nil {
+		if err := data.WalkSessionPricingAggregates(ctx, filter, ids, func(event model.UsageEvent) error { return builders[event.SessionID].AddToSummary(event) }); err != nil {
 			return err
 		}
 		for i := start; i < end; i++ {
-			items[i].Estimate = builders[items[i].SessionID].Report().Summary
+			items[i].Estimate = builders[items[i].SessionID].Summary()
 		}
 	}
 	return nil

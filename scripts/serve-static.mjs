@@ -18,11 +18,24 @@ const types = {
 };
 
 http.createServer(async (request, response) => {
-  const url = new URL(request.url, `http://127.0.0.1:${port}`);
-  let pathname = decodeURIComponent(url.pathname);
-  if (mount && pathname.startsWith(`${mount}/`)) pathname = pathname.slice(mount.length);
-  else if (mount && pathname === mount) pathname = "/";
-  let relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  let url, pathname;
+  try {
+    url = new URL(request.url, `http://127.0.0.1:${port}`);
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    response.writeHead(400).end("Bad Request");
+    return;
+  }
+  if (mount && pathname === mount) {
+    response.writeHead(301, { Location: `${mount}/${url.search}` }).end();
+    return;
+  }
+  if (mount && !pathname.startsWith(`${mount}/`)) {
+    response.writeHead(404).end("Not Found");
+    return;
+  }
+  pathname = pathname.slice(mount.length);
+  const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   let file = path.resolve(root, relative);
   if (!file.startsWith(`${root}${path.sep}`) && file !== path.join(root, "index.html")) {
     response.writeHead(403);
@@ -35,14 +48,7 @@ http.createServer(async (request, response) => {
     response.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-store" });
     response.end(content);
   } catch {
-    try {
-      const content = await readFile(path.join(root, "index.html"));
-      response.writeHead(200, { "Content-Type": types[".html"], "Cache-Control": "no-store" });
-      response.end(content);
-    } catch {
-      response.writeHead(404);
-      response.end("Not Found");
-    }
+    response.writeHead(404).end("Not Found");
   }
 }).listen(port, "127.0.0.1", () => {
   console.log(`Static server: http://127.0.0.1:${port}${mount || "/"}/`);

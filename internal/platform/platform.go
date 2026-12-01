@@ -56,7 +56,10 @@ func removePreviousExecutable(previous PreviousService) error {
 	if err := os.Remove(previous.Executable); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	_ = os.Remove(previous.InstallDir)
+	// On Unix the default executable shares ~/.local/bin with other tools.
+	if samePlatformPath(previous.InstallDir, filepath.Join(previous.StateDir, "bin")) || filepath.Base(previous.InstallDir) == strings.TrimSuffix(filepath.Base(previous.Executable), ".exe") {
+		_ = os.Remove(previous.InstallDir)
+	}
 	return nil
 }
 

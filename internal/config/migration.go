@@ -168,7 +168,7 @@ func MigratePreviousState(paths Paths, previous PreviousPaths) (MigrationResult,
 	if readErr != nil {
 		return result, readErr
 	}
-	if readErr == nil && len(entries) == 0 {
+	if len(entries) == 0 {
 		if err := os.Remove(previous.StateDir); err != nil {
 			return result, err
 		}
@@ -232,7 +232,7 @@ func databaseConflict(source, target string) (bool, error) {
 }
 
 func regularFileExists(path string) (bool, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -305,14 +305,10 @@ func moveDatabaseSet(source, target string) (bool, error) {
 	if samePath(source, target) {
 		return false, nil
 	}
-	if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	} else if err != nil {
+	if exists, err := regularFileExists(source); err != nil || !exists {
 		return false, err
 	}
-	if _, err := os.Stat(target); err == nil {
-		return false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if exists, err := regularFileExists(target); err != nil || exists {
 		return false, err
 	}
 	if err := EnsurePrivateDir(filepath.Dir(target)); err != nil {
@@ -323,17 +319,17 @@ func moveDatabaseSet(source, target string) (bool, error) {
 	type pair struct{ source, target string }
 	pairs := make([]pair, 0, len(suffixes))
 	for _, suffix := range suffixes {
-		sourcePath := source + suffix
-		if _, err := os.Stat(sourcePath); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return false, err
-		}
 		targetPath := target + suffix
-		if _, err := os.Stat(targetPath); err == nil {
-			return false, fmt.Errorf("迁移目标已存在: %s", targetPath)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if exists, err := regularFileExists(targetPath); err != nil {
 			return false, err
+		} else if exists {
+			return false, fmt.Errorf("迁移目标已存在: %s", targetPath)
+		}
+		sourcePath := source + suffix
+		if exists, err := regularFileExists(sourcePath); err != nil {
+			return false, err
+		} else if !exists {
+			continue
 		}
 		pairs = append(pairs, pair{source: sourcePath, target: targetPath})
 	}

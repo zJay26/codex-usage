@@ -39,6 +39,10 @@ func StopForUpdate(executable, stateDir string, managed bool) error {
 			return fmt.Errorf("stop service: %w: %s", err, output)
 		}
 	}
+	return stopLinuxProcess(pid, executable)
+}
+
+func stopLinuxProcess(pid int, executable string) error {
 	if pid <= 0 || pid == os.Getpid() {
 		return nil
 	}
@@ -63,7 +67,7 @@ func StopForUpdate(executable, stateDir string, managed bool) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return fmt.Errorf("application did not stop; update cancelled")
+	return fmt.Errorf("application did not stop")
 }
 func StartAfterUpdate(executable string, managed bool) error {
 	if !managed {

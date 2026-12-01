@@ -1,7 +1,10 @@
 import { test, expect } from "@playwright/test";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
 let server;
@@ -278,4 +281,53 @@ test("task tree collapses subtask rows and stays usable on narrow screens", asyn
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({path:testInfo.outputPath("task-tree-mobile-dark.png"),fullPage:true});
   expect(errors).toEqual([]);
+});
+
+test("demo task tree retains filtered parents and paginates complete roots", async ({ page }) => {
+  await page.goto(`${baseURL}?lang=en&scenario=promo`);
+  const [first, next, filtered] = await page.evaluate(async () => {
+    const tree = async (query) => (await fetch(`api/v1/session-tree?${query}`)).json();
+    return Promise.all([tree("limit=1"), tree("limit=1&offset=1"), tree("q=idempotency")]);
+  });
+  expect(first.root_count).toBeGreaterThan(1);
+  expect(next.root_count).toBe(first.root_count);
+  expect(first.items.filter((node) => node.depth === 0)).toHaveLength(1);
+  expect(next.items[0].session_id).not.toBe(first.items[0].session_id);
+  expect(filtered.items).toHaveLength(2);
+  const [parent, child] = filtered.items;
+  expect(parent.context_only).toBe(true);
+  expect(parent.usage.total).toBe(0);
+  expect(parent.subtree_usage).toEqual(child.usage);
+  expect(parent.subtree_modes).toEqual(child.modes);
+  expect(child.parent_id).toBe(parent.session_id);
+});
+
+test("demo build preserves unrelated files and can rebuild its own directory", async () => {
+  const output = await mkdtemp(path.join(tmpdir(), "codex-demo-build-"));
+  const build = () => spawnSync(process.execPath, ["scripts/build-demo.mjs", output], { encoding: "utf8" });
+  try {
+    const marker = path.join(output, ".nojekyll");
+    const index = path.join(output, "index.html");
+    await writeFile(marker, "");
+    await writeFile(index, "existing site");
+    expect(build().status).not.toBe(0);
+    expect(await readFile(index, "utf8")).toBe("existing site");
+    await unlink(index);
+    await unlink(marker);
+    expect(build().status).toBe(0);
+    await writeFile(marker, ""); // Previous versions used an empty .nojekyll.
+    expect(build().status).toBe(0);
+    const existing = path.join(output, "notes.txt");
+    await writeFile(existing, "keep");
+    expect(build().status).not.toBe(0);
+    expect(await readFile(existing, "utf8")).toBe("keep");
+  } finally {
+    await rm(output, { recursive: true, force: true });
+  }
+});
+
+test("preview serves assets only at their published paths", async ({ request }) => {
+  expect((await request.get(new URL("/styles.css", baseURL).href)).status()).toBe(404);
+  expect((await request.get(new URL("missing.js", baseURL).href)).status()).toBe(404);
+  expect((await request.get(new URL("styles.css", baseURL).href)).status()).toBe(200);
 });

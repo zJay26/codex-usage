@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "2.8.0"
+    [string]$Version = "2.8.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,6 +21,9 @@ if (Test-Path -LiteralPath (Join-Path $ProjectRoot ".git")) {
 
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 
+$PreviousGoOS = $env:GOOS
+$PreviousGoArch = $env:GOARCH
+$PreviousCgoEnabled = $env:CGO_ENABLED
 Push-Location $ProjectRoot
 try {
     & $Go test ./...
@@ -47,9 +50,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "build failed for $($Target.OS)/$($Target.Arch)" }
     }
 } finally {
-    Remove-Item Env:GOOS -ErrorAction SilentlyContinue
-    Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
-    Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
+    $env:GOOS = $PreviousGoOS
+    $env:GOARCH = $PreviousGoArch
+    $env:CGO_ENABLED = $PreviousCgoEnabled
     Pop-Location
 }
 

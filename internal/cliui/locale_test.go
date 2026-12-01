@@ -28,6 +28,7 @@ func TestDetectLocalePrecedence(t *testing.T) {
 		{"flag", "zh-CN", "en", "en-US", Chinese},
 		{"environment", "", "en", "zh-CN", English},
 		{"system", "", "", "en_US.UTF-8", English},
+		{"system charset", "", "", "en.UTF-8", English},
 		{"fallback", "", "", "fr-FR", Chinese},
 	}
 	for _, test := range tests {

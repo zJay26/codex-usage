@@ -18,7 +18,7 @@ func TestReadStateRelationshipsUsesExplicitUnambiguousEdges(t *testing.T) {
 		`CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT, source TEXT)`,
 		`INSERT INTO threads VALUES('metadata','a.jsonl','{"subagent":{"thread_spawn":{"parent_thread_id":"explicit"}}}'),('edge','b.jsonl','cli'),('conflict','c.jsonl','cli'),('plain','d.jsonl','cli')`,
 		`CREATE TABLE thread_spawn_edges(parent_thread_id TEXT, child_thread_id TEXT, status TEXT)`,
-		`INSERT INTO thread_spawn_edges VALUES('fallback','metadata','complete'),('parent','edge','complete'),('a','conflict','complete'),('b','conflict','complete')`,
+		`INSERT INTO thread_spawn_edges VALUES('fallback','metadata','complete'),('parent','edge','complete'),('a','conflict','complete'),('b','conflict','complete'),('irrelevant',NULL,'complete')`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatal(err)
