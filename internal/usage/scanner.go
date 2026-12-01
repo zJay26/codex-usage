@@ -164,7 +164,7 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, err
 			}
 			files++
 			result.Files++
-			fileResult, err := s.scanFile(ctx, home, path, metadata[pathKey(path)], info)
+			fileResult, err := s.scanFile(ctx, home, path, metadata[pathKey(path)])
 			result.Records += fileResult.Records
 			result.EventsInserted += fileResult.EventsInserted
 			result.Corrections += fileResult.Corrections
@@ -216,6 +216,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 	if err != nil {
 		return result, err
 	}
+	var owner sessionMetaPayload
 	if exists {
 		if err := s.backfillRelationship(ctx, path, cursor); err != nil {
 			return result, err
@@ -253,11 +254,12 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 				Detail: "文件已在原有扫描范围内重写"}
 		}
 		if pendingForkReplay {
-			inspection, inspectErr := s.inspectRollout(ctx, path)
+			inspection, inspectErr := s.inspectRollout(ctx, path, info.Size())
 			if inspectErr != nil {
 				return result, inspectErr
 			}
 			if inspection.ReplayOffset > 0 {
+				owner = inspection.Owner
 				cursor.Offset = inspection.ReplayOffset
 				cursor.ReplayOffset = inspection.persistedReplayOffset()
 				cursor.Cumulative = inspection.Baseline
@@ -285,11 +287,12 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 			Source:      firstNonEmpty(meta.Source, meta.ThreadSource),
 			AgentType:   meta.AgentType,
 		}
-		inspection, inspectErr := s.inspectRollout(ctx, path)
+		inspection, inspectErr := s.inspectRollout(ctx, path, info.Size())
 		if inspectErr != nil {
 			return result, inspectErr
 		}
 		if inspection.OwnerID != "" {
+			owner = inspection.Owner
 			cursor.SessionID = inspection.OwnerID
 			cursor.ForkedFromID = inspection.ForkedFromID
 			cursor.ProjectPath = firstNonEmpty(inspection.Owner.Cwd, cursor.ProjectPath)
@@ -335,7 +338,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 	if _, err := file.Seek(cursor.Offset, io.SeekStart); err != nil {
 		return result, err
 	}
-	reader := bufio.NewReaderSize(file, 64<<10)
+	reader := bufio.NewReaderSize(io.LimitReader(file, info.Size()-cursor.Offset), 64<<10)
 	committedOffset := cursor.Offset
 	for {
 		if err := ctx.Err(); err != nil {
@@ -407,6 +410,14 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 	}
 	if cursor.SessionID != "" {
 		session := meta
+		if firstNonEmpty(owner.ID, owner.SessionID) == cursor.SessionID {
+			session.ParentSessionID = firstNonEmpty(model.SpawnParent(owner.Source), meta.ParentSessionID)
+			session.ForkedFromID = firstNonEmpty(owner.ForkedFromID, meta.ForkedFromID)
+			session.CLIValue = firstNonEmpty(owner.CLIValue, meta.CLIValue)
+			if err := s.Store.MarkRelationshipChecked(ctx, path); err != nil {
+				return result, err
+			}
+		}
 		session.SessionID = cursor.SessionID
 		session.RolloutPath = path
 		session.CodexHome = home
@@ -825,14 +836,14 @@ type rolloutInspection struct {
 // terminates that replay. Some writers omit both explicit boundaries; for those
 // files, the first total-last snapshot establishes an implicit inherited
 // baseline and the first last_token_usage remains child usage.
-func (s *Scanner) inspectRollout(ctx context.Context, path string) (rolloutInspection, error) {
+func (s *Scanner) inspectRollout(ctx context.Context, path string, size int64) (rolloutInspection, error) {
 	var out rolloutInspection
 	file, err := os.Open(path)
 	if err != nil {
 		return out, err
 	}
 	defer file.Close()
-	reader := bufio.NewReaderSize(file, 64<<10)
+	reader := bufio.NewReaderSize(io.LimitReader(file, size), 64<<10)
 	var offset, contextOffset int64
 	var contextTurn string
 	for {
@@ -1188,6 +1199,16 @@ func readSelectiveRecord(reader *bufio.Reader, maxRelevant int) (record []byte, 
 	decided := false
 	for {
 		fragment, err := reader.ReadSlice('\n')
+		// Most metadata fits in one buffer. Inspect it before making any copies.
+		if consumed == 0 && err == nil {
+			if !interestingProbe(fragment[:min(len(fragment), recordProbeLimit)]) {
+				return nil, int64(len(fragment)), true, false, nil
+			}
+			if len(fragment) > maxRelevant {
+				return nil, int64(len(fragment)), true, true, nil
+			}
+			return bytes.TrimRight(fragment, "\r\n"), int64(len(fragment)), true, false, nil
+		}
 		consumed += int64(len(fragment))
 		if !decided {
 			if !tooLarge && len(kept)+len(fragment) <= maxRelevant {
@@ -1220,10 +1241,6 @@ func readSelectiveRecord(reader *bufio.Reader, maxRelevant int) (record []byte, 
 				kept = nil
 			}
 		}
-		if relevant && decided && !tooLarge && len(kept) > maxRelevant {
-			tooLarge = true
-			kept = nil
-		}
 		if err == nil {
 			complete = true
 			record = bytes.TrimSuffix(kept, []byte{'\n'})
@@ -1234,7 +1251,7 @@ func readSelectiveRecord(reader *bufio.Reader, maxRelevant int) (record []byte, 
 			continue
 		}
 		if errors.Is(err, io.EOF) {
-			if len(fragment) == 0 {
+			if consumed == 0 {
 				return nil, consumed, false, tooLarge, io.EOF
 			}
 			if !relevant {
@@ -1245,8 +1262,7 @@ func readSelectiveRecord(reader *bufio.Reader, maxRelevant int) (record []byte, 
 			}
 			// JSONL writers can finish a valid final line without '\n'. It is
 			// complete only when the JSON itself is syntactically complete.
-			if relevant && !tooLarge && json.Valid(bytes.TrimSpace(kept)) {
-				complete = true
+			if json.Valid(bytes.TrimSpace(kept)) {
 				return bytes.TrimSpace(kept), consumed, true, false, io.EOF
 			}
 			return nil, consumed, false, tooLarge, io.EOF

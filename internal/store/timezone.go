@@ -50,54 +50,37 @@ func (s *Store) initTimezone(ctx context.Context) error {
 	}
 	// Add UTC hour identities without rewriting historical token amounts or the
 	// original recorded date labels. Runs only for rows predating this column.
-	rows, err := tx.QueryContext(ctx, `SELECT id,usage_at FROM usage_events WHERE usage_at>0 AND hour_start=0`)
-	if err != nil {
+	const missing = "usage_at>0 AND hour_start=0"
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_events_missing_hour ON usage_events(usage_at) WHERE `+missing); err != nil {
 		return err
 	}
-	type oldHour struct {
-		id string
-		at int64
-	}
-	var pending []oldHour
-	var commonOffset int
-	uniformOffset := true
-	for rows.Next() {
-		var row oldHour
-		if err := rows.Scan(&row.id, &row.at); err != nil {
-			rows.Close()
+	// Every instant between two zone transitions has the same UTC offset.
+	// Update those rows together, jumping over empty intervals using the index.
+	// A lower bound also advances past a valid Unix hour start of zero.
+	lower := int64(1)
+	for {
+		var first sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MIN(usage_at) FROM usage_events WHERE `+missing+` AND usage_at>=?`, lower).Scan(&first); err != nil {
 			return err
 		}
-		_, offset := time.Unix(row.at, 0).In(s.location).Zone()
-		offset = (offset%3600 + 3600) % 3600
-		if len(pending) == 0 {
-			commonOffset = offset
-		} else if offset != commonOffset {
-			uniformOffset = false
+		if !first.Valid {
+			break
 		}
-		pending = append(pending, row)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	if len(pending) > 0 && uniformOffset {
-		// Integer-hour DST changes share the same UTC rounding. Most ledgers can
-		// backfill in one statement instead of parsing an UPDATE for every event.
-		_, err = tx.ExecContext(ctx, `UPDATE usage_events SET hour_start=usage_at-((usage_at+?)%3600) WHERE usage_at>0 AND hour_start=0`, commonOffset)
-		if err != nil {
+		at := time.Unix(first.Int64, 0).In(s.location)
+		_, offset := at.Zone()
+		_, end := at.ZoneBounds()
+		stmt := `UPDATE usage_events SET hour_start=usage_at-((usage_at+?)%3600) WHERE ` + missing + ` AND usage_at>=?`
+		args := []any{(offset%3600 + 3600) % 3600, first.Int64}
+		if !end.IsZero() {
+			lower = max(end.Unix(), first.Int64+1)
+			stmt += " AND usage_at<?"
+			args = append(args, lower)
+		}
+		if _, err := tx.ExecContext(ctx, stmt, args...); err != nil {
 			return err
 		}
-	} else if len(pending) > 0 {
-		statement, err := tx.PrepareContext(ctx, `UPDATE usage_events SET hour_start=? WHERE id=?`)
-		if err != nil {
-			return err
-		}
-		defer statement.Close()
-		for _, row := range pending {
-			if _, err = statement.ExecContext(ctx, hourStart(time.Unix(row.at, 0).In(s.location)).Unix(), row.id); err != nil {
-				return err
-			}
+		if end.IsZero() {
+			break
 		}
 	}
 	return tx.Commit()

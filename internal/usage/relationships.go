@@ -14,7 +14,7 @@ import (
 
 func (s *Scanner) backfillRelationship(ctx context.Context, path string, cursor store.FileCursor) error {
 	checked, err := s.Store.RelationshipChecked(ctx, path)
-	if err != nil || checked || cursor.SessionID == "" {
+	if err != nil || checked || cursor.SessionID == "" || cursor.Offset <= 0 {
 		return err
 	}
 	f, err := os.Open(path)
@@ -24,12 +24,15 @@ func (s *Scanner) backfillRelationship(ctx context.Context, path string, cursor 
 	defer f.Close()
 	reader := bufio.NewReaderSize(io.LimitReader(f, cursor.Offset), 64<<10)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		record, n, complete, large, err := readSelectiveRecord(reader, s.MaxRelevantRecord)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
 		if n == 0 || !complete {
-			return nil
+			return s.Store.MarkRelationshipChecked(ctx, path)
 		}
 		if large {
 			continue
@@ -40,11 +43,11 @@ func (s *Scanner) backfillRelationship(ctx context.Context, path string, cursor 
 			continue
 		}
 		if json.Unmarshal(env.Payload, &meta) != nil {
-			return nil
+			return s.Store.MarkRelationshipChecked(ctx, path)
 		}
 		// The first metadata owns the physical file, including copied fork prefixes.
 		if firstNonEmpty(meta.ID, meta.SessionID) != cursor.SessionID {
-			return nil
+			return s.Store.MarkRelationshipChecked(ctx, path)
 		}
 		if err := s.Store.PutRelationship(ctx, cursor.SessionID, model.SpawnParent(meta.Source), meta.ForkedFromID); err != nil {
 			return err

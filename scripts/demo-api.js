@@ -78,8 +78,8 @@
   ];
   const sessions = promo ? [] : [
     { session_id: "demo-session-a", title: "Dashboard localization", project_path: "synthetic://visual-lab", model: models[0].key, source: "codex_desktop", agent_type: "main", share: .48, confidence: "exact", hoursAgo: 0 },
-    { session_id: "demo-session-b", title: "JSONL fork replay audit", project_path: "synthetic://service-api", model: models[1].key, source: "codex_cli_rs", agent_type: "subagent", share: .31, confidence: diagnostics ? "gap_fallback" : "exact", hoursAgo: 2 },
-    { session_id: "demo-session-c", title: "Local data-quality review", project_path: "synthetic://visual-lab", model: models[2].key, source: "codex_desktop", agent_type: "guardian", share: .21, confidence: "exact", hoursAgo: 7 }
+    { session_id: "demo-session-b", parent: "demo-session-a", title: "JSONL fork replay audit", project_path: "synthetic://service-api", model: models[1].key, source: "codex_cli_rs", agent_type: "subagent", share: .31, confidence: diagnostics ? "gap_fallback" : "exact", hoursAgo: 2 },
+    { session_id: "demo-session-c", parent: "demo-session-a", title: "Local data-quality review", project_path: "synthetic://visual-lab", model: models[2].key, source: "codex_desktop", agent_type: "guardian", share: .21, confidence: "exact", hoursAgo: 7 }
   ];
 
   const pad = (value) => String(value).padStart(2, "0");
@@ -456,21 +456,69 @@
         .some((value) => String(value || "").toLocaleLowerCase().includes(query))) return false;
       return true;
     }).map(({ share, hoursAgo, tokens, parent, ...item }) => {
-      if (promo) {
-        return { ...item, usage: promoComposition(tokens), fast_share: .12 + (tokens / 1e6 % 7) / 25, estimate: {}, parent_id: parent, last_usage: new Date(now.getTime() - hoursAgo * 3_600_000).toISOString() };
-      }
-      const usage = scaledUsage(baseUsage, share);
-      const usd = (usage.total / 1_000_000 * 3.18).toFixed(9);
       return {
         ...item,
-        usage,
-        estimate: {
-          usd, regular_input_usd: usd, cached_input_usd: "0.000000000", cache_write_input_usd: "0.000000000", output_usd: "0.000000000",
-          priced_tokens: usage.total, unpriced_tokens: 0, coverage_ratio: 1, reasons: []
-        },
+        parent_id: parent || "",
+        usage: promo ? promoComposition(tokens) : scaledUsage(baseUsage, share),
+        fast_share: promo ? .12 + (tokens / 1e6 % 7) / 25 : .25,
+        estimate: {},
         last_usage: new Date(now.getTime() - hoursAgo * 3_600_000).toISOString()
       };
     }) };
+  }
+
+  function sessionTree(url) {
+    const matches = withModes(sessionPayload(url), url).items;
+    const nodes = new Map(matches.map((item) => [item.session_id, item]));
+    const metadata = new Map(sessions.map((item) => [item.session_id, item]));
+    for (const item of matches) {
+      let id = item.parent_id;
+      while (id && !nodes.has(id)) {
+        const parent = metadata.get(id);
+        const context = withModes({
+          session_id: id, parent_id: parent.parent || "", title: parent.title, project_path: parent.project_path,
+          source: parent.source, agent_type: parent.agent_type, model: parent.model,
+          context_only: true, usage: zeroUsage(), estimate: {}, last_usage: ""
+        }, url);
+        nodes.set(id, context);
+        id = context.parent_id;
+      }
+    }
+    const children = new Map();
+    for (const node of nodes.values()) {
+      if (!children.has(node.parent_id)) children.set(node.parent_id, []);
+      children.get(node.parent_id).push(node);
+    }
+    function total(node, depth) {
+      const kids = children.get(node.session_id) || [];
+      node.depth = depth;
+      node.children = kids.length;
+      node.subtree_usage = { ...node.usage };
+      node.subtree_modes = { ...node.modes };
+      for (const child of kids) {
+        total(child, depth + 1);
+        node.subtree_usage = addUsage(node.subtree_usage, child.subtree_usage);
+        for (const mode of Object.keys(node.modes)) {
+          node.subtree_modes[mode] = addUsage(node.subtree_modes[mode], child.subtree_modes[mode]);
+        }
+        if (child.last_usage > node.last_usage) node.last_usage = child.last_usage;
+      }
+    }
+    const roots = children.get("") || [];
+    for (const root of roots) total(root, 0);
+    for (const siblings of children.values()) {
+      siblings.sort((a, b) => b.last_usage.localeCompare(a.last_usage) || a.session_id.localeCompare(b.session_id));
+    }
+    const requested = Number(url.searchParams.get("limit"));
+    const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 100) : 100;
+    const offset = Math.max(0, Math.trunc(Number(url.searchParams.get("offset"))) || 0);
+    const items = [];
+    function append(node) {
+      items.push(node);
+      for (const child of children.get(node.session_id) || []) append(child);
+    }
+    roots.slice(offset, offset + limit).forEach(append);
+    return { items, root_count: roots.length, offset, limit, data_revision: "demo-1" };
   }
 
   function pricingPayload() {
@@ -485,7 +533,7 @@
   }
 
   const promoUpdate = promo && params.get("update") === "available";
-  const demoUpdates = promo ? { current_version: "2.8.0", latest_version: promoUpdate ? "2.9.0" : "2.8.0", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/codex-usage", default_download_dir: "~/Downloads/codex-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "2.8.0-demo", latest_version: "2.8.0", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", custom_download_dir: "", can_open_download_dir: false };
+  const demoUpdates = promo ? { current_version: "2.8.1", latest_version: promoUpdate ? "2.9.0" : "2.8.1", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/codex-usage", default_download_dir: "~/Downloads/codex-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "2.8.1-demo", latest_version: "2.8.1", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", custom_download_dir: "", can_open_download_dir: false };
   async function syntheticFetch(input, init = {}) {
     const raw = typeof input === "string" ? input : input.url;
     const url = new URL(raw, root.location.href);
@@ -502,7 +550,7 @@
       return jsonResponse(demoUpdates);
     }
     if (endpoint === "/api/v1/status") return jsonResponse({
-      version: "2.8.0-demo", scanning: false,
+      version: "2.8.1-demo", scanning: false,
       status: {
         machine: promo ? { id: "workstation", label: "Workstation · Windows 11", hostname: "workstation", os: "windows", arch: "amd64" } : { id: "synthetic-machine", label: "Synthetic Windows · demo", hostname: "synthetic-host", os: "windows", arch: "amd64" },
         last_scan: now.toISOString(), accounting_mode: "jsonl_only", otel_active: false,
@@ -524,22 +572,7 @@
       sources: sources.map((item) => item.key),
       projects: projects.map((item) => item.key)
     });
-    if (endpoint === "/api/v1/session-tree" && promo) {
-      const payload = withModes(sessionPayload(url), url);
-      const children = (id) => payload.items.filter((item) => item.parent_id === id);
-      const items = payload.items.filter((item) => !item.parent_id).flatMap((root) => {
-        const kids = children(root.session_id);
-        const subtree_usage = kids.reduce((sum, kid) => addUsage(sum, kid.usage), root.usage);
-        return [{ ...root, depth: 0, children: kids.length, subtree_usage }, ...kids.map((kid) => ({ ...kid, depth: 1, children: 0, subtree_usage: { ...kid.usage } }))];
-      });
-      return jsonResponse({ items, root_count: items.filter((item) => !item.depth).length, offset: 0, limit: 20 });
-    }
-    if (endpoint === "/api/v1/session-tree") {
-      const payload=withModes(sessionPayload(url),url);
-      const items=payload.items.map((item,index)=>({...item,depth:index%3===0?0:1,children:index%3===0?Math.min(2,payload.items.length-index-1):0,parent_id:index%3===0?"":payload.items[index-index%3].session_id,subtree_usage:{...item.usage}}));
-      items.forEach((item,index)=>{if(index%3!==0){const parent=items[index-index%3];parent.subtree_usage=addUsage(parent.subtree_usage,item.usage);}});
-      return jsonResponse({items,root_count:Math.ceil(items.length/3),offset:0,limit:20});
-    }
+    if (endpoint === "/api/v1/session-tree") return jsonResponse(sessionTree(url));
     if (endpoint === "/api/v1/sessions") {
       const payload = withModes(sessionPayload(url),url);
       if (["0", "false"].includes((url.searchParams.get("include_estimate") || "").toLowerCase())) {

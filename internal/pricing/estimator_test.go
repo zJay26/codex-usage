@@ -244,6 +244,9 @@ func TestFillDailyIncludesZeroDaysAndHonorsExclusiveUntil(t *testing.T) {
 	if len(filled.Points) != 3 || filled.Points[0].Date != "2026-07-30" || filled.Points[1].Date != "2026-07-31" || filled.Points[2].Date != "2026-08-01" {
 		t.Fatalf("unexpected filled points: %#v", filled.Points)
 	}
+	if !filled.Points[1].Time.Equal(time.Date(2026, 7, 31, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("inconsistent daily point time: %v", filled.Points[1].Time)
+	}
 	if filled.Points[1].Usage.Total != 0 || filled.Points[1].Estimate.USD != "0.000000000" {
 		t.Fatalf("zero day is not empty: %#v", filled.Points[1])
 	}

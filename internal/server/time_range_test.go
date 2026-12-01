@@ -53,6 +53,7 @@ func TestMinuteRangeAPIUsesEventBoundariesAndAccountingTimezone(t *testing.T) {
 	}{
 		{"cross midnight", "2026-09-16T23:59", "2026-09-17T00:02", 500, 2},
 		{"equivalent UTC", "2026-09-16T15:59:00Z", "2026-09-16T16:02:00Z", 500, 2},
+		{"fractional second bounds", "2026-09-16T15:59:00.001Z", "2026-09-16T16:01:59.001Z", 300, 1},
 		{"empty minute", "2026-09-17T00:00", "2026-09-17T00:01", 0, 0},
 		{"adjacent range", "2026-09-17T00:02", "2026-09-17T00:03", 400, 1},
 		{"unrestricted dates", "1900-01-01T00:00", "2200-01-01T00:00", 1000, 4},

@@ -17,7 +17,7 @@ import (
 type sessionQueryKey struct {
 	Mode, CostBasis            string
 	Revision                   uint64
-	SinceUnix, UntilUnix       int64
+	Since, Until               time.Time
 	SinceDate, UntilDate       string
 	Model, Source, AgentType   string
 	Project, SessionID, Search string
@@ -41,16 +41,9 @@ type sessionEstimateResponseItem struct {
 	Estimate  pricing.Estimate `json:"estimate"`
 }
 
-func timeCacheKey(value time.Time) int64 {
-	if value.IsZero() {
-		return 0
-	}
-	return value.UnixNano()
-}
-
 func makeSessionQueryKey(revision uint64, filter model.Filter, limit, offset int, compact bool) sessionQueryKey {
 	return sessionQueryKey{
-		Revision: revision, Mode: filter.Mode, CostBasis: filter.CostBasis, SinceUnix: timeCacheKey(filter.Since), UntilUnix: timeCacheKey(filter.Until),
+		Revision: revision, Mode: filter.Mode, CostBasis: filter.CostBasis, Since: filter.Since.UTC(), Until: filter.Until.UTC(),
 		SinceDate: filter.SinceDate, UntilDate: filter.UntilDate,
 		Model: filter.Model, Source: filter.Source, AgentType: filter.AgentType,
 		Project: filter.Project, SessionID: filter.SessionID, Search: filter.Search,
@@ -79,11 +72,7 @@ func sessionRequestParameters(r *http.Request, locations ...*time.Location) (mod
 	return filter, limit, offset, compact, nil
 }
 
-func (s *Server) cachedSessionRows(ctx context.Context, filter model.Filter, limit, offset int, compact bool, snapshots ...*store.Store) (sessionQueryKey, []store.SessionRow, bool, error) {
-	data := s.Store
-	if len(snapshots) > 0 {
-		data = snapshots[0]
-	}
+func (s *Server) cachedSessionRows(ctx context.Context, filter model.Filter, limit, offset int, compact bool, data *store.Store) (sessionQueryKey, []store.SessionRow, bool, error) {
 	revision, err := data.DataRevision(ctx)
 	if err != nil {
 		return sessionQueryKey{}, nil, false, err
@@ -105,11 +94,7 @@ func (s *Server) cachedSessionRows(ctx context.Context, filter model.Filter, lim
 	return key, items, false, nil
 }
 
-func (s *Server) cachedSessionEstimates(ctx context.Context, queryKey sessionQueryKey, filter model.Filter, items []store.SessionRow, snapshots ...*store.Store) ([]sessionEstimateResponseItem, bool, error) {
-	data := s.Store
-	if len(snapshots) > 0 {
-		data = snapshots[0]
-	}
+func (s *Server) cachedSessionEstimates(ctx context.Context, queryKey sessionQueryKey, filter model.Filter, items []store.SessionRow, data *store.Store) ([]sessionEstimateResponseItem, bool, error) {
 	overrides, err := s.pricingOverrides()
 	if err != nil {
 		return nil, false, err
@@ -137,7 +122,7 @@ func (s *Server) cachedSessionEstimates(ctx context.Context, queryKey sessionQue
 		if builder == nil {
 			return nil
 		}
-		return builder.Add(event)
+		return builder.AddToSummary(event)
 	}); err != nil {
 		return nil, false, err
 	}
@@ -145,7 +130,7 @@ func (s *Server) cachedSessionEstimates(ctx context.Context, queryKey sessionQue
 	for _, item := range items {
 		estimates = append(estimates, sessionEstimateResponseItem{
 			SessionID: item.SessionID,
-			Estimate:  builders[item.SessionID].Report().Summary,
+			Estimate:  builders[item.SessionID].Summary(),
 		})
 	}
 	s.sessionEstimateCache.put(cacheKey, estimates)

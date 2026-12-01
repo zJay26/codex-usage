@@ -85,7 +85,7 @@ func readSpawnEdges(ctx context.Context, db *sql.DB) (map[string]string, error) 
 	if !columns["child_thread_id"] || !columns["parent_thread_id"] {
 		return out, nil
 	}
-	edges, err := db.QueryContext(ctx, `SELECT child_thread_id,MIN(parent_thread_id) FROM thread_spawn_edges WHERE parent_thread_id<>'' GROUP BY child_thread_id HAVING COUNT(DISTINCT parent_thread_id)=1`)
+	edges, err := db.QueryContext(ctx, `SELECT child_thread_id,MIN(parent_thread_id) FROM thread_spawn_edges WHERE parent_thread_id<>'' AND child_thread_id<>'' GROUP BY child_thread_id HAVING COUNT(DISTINCT parent_thread_id)=1`)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -405,4 +406,13 @@ func TestUnchangedRolloutBackfillsRelationshipsWithoutChangingUsage(t *testing.T
 		t.Fatal("unchanged file did not backfill its explicit parent")
 	}
 	accountingTotal(t, st, 100)
+}
+
+func TestFinalRecordOnBufferBoundary(t *testing.T) {
+	line := strings.TrimSpace(accountingMeta)
+	line += strings.Repeat(" ", (16-len(line)%16)%16)
+	record, n, complete, large, err := readSelectiveRecord(bufio.NewReaderSize(strings.NewReader(line), 16), 1024)
+	if err != io.EOF || !complete || large || int(n) != len(line) || string(record) != strings.TrimSpace(line) {
+		t.Fatalf("final record: %q, %d, %t, %t, %v", record, n, complete, large, err)
+	}
 }

@@ -17,12 +17,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/zJay26/codex-usage/internal/cliui"
 	"github.com/zJay26/codex-usage/internal/config"
-	"github.com/zJay26/codex-usage/internal/model"
 	"github.com/zJay26/codex-usage/internal/platform"
 	"github.com/zJay26/codex-usage/internal/pricing"
 	usageServer "github.com/zJay26/codex-usage/internal/server"
@@ -31,7 +31,7 @@ import (
 )
 
 var (
-	Version   = "2.8.0"
+	Version   = "2.8.1"
 	Commit    = "dev"
 	BuildDate = "unknown"
 )
@@ -204,12 +204,8 @@ func openState() (*runtimeState, error) {
 			return current.PricingOverrides, nil
 		},
 		SavePricingOverrides: func(overrides map[string]pricing.Override) error {
-			current, loadErr := config.Load(paths)
-			if loadErr != nil {
-				return loadErr
-			}
-			current.PricingOverrides = overrides
-			return config.Save(paths, current)
+			_, err := config.Update(paths, func(cfg *config.Config) { cfg.PricingOverrides = overrides })
+			return err
 		},
 		Address: cfg.ListenAddress, Port: cfg.Port, Version: Version,
 	}
@@ -236,6 +232,11 @@ func (c CLI) serve(args []string, daemon bool) error {
 	if daemon && healthOK(state.server.URL()) {
 		return nil
 	}
+	listener, err := state.server.Listen()
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	if daemon {
 		if err := config.EnsurePrivateDir(state.paths.StateDir); err != nil {
 			return err
@@ -253,23 +254,27 @@ func (c CLI) serve(args []string, daemon bool) error {
 	defer removePID()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.Signal(15))
-	defer cancel()
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
 	updates := newUpdater(state.paths)
 	state.server.Updates = updates
-	go updates.Run(ctx)
-	go func() {
+	workers.Go(func() { updates.Run(ctx) })
+	workers.Go(func() {
 		result, scanErr := state.scanner.Scan(ctx, state.homes, false)
 		if scanErr != nil && !errors.Is(scanErr, context.Canceled) {
 			log.Printf("initial scan: %v", scanErr)
 		} else {
 			log.Printf("initial scan: files=%d inserted=%d warnings=%d", result.Files, result.EventsInserted, result.Warnings)
 		}
-	}()
-	go backgroundScan(ctx, state, time.Duration(state.cfg.ScanIntervalSeconds)*time.Second)
+	})
+	workers.Go(func() { backgroundScan(ctx, state, time.Duration(state.cfg.ScanIntervalSeconds)*time.Second) })
 	if !daemon {
 		fmt.Fprintf(c.Stdout, c.tr("serve.running"), state.server.URL())
 	}
-	return state.server.Run(ctx)
+	return state.server.Serve(ctx, listener)
 }
 
 func backgroundScan(ctx context.Context, state *runtimeState, fallbackInterval time.Duration) {
@@ -394,8 +399,8 @@ func healthOK(baseURL string) bool {
 	client := &http.Client{
 		Timeout: 650 * time.Millisecond,
 		Transport: &http.Transport{
-			Proxy:       nil,
-			DialContext: (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext,
+			DisableKeepAlives: true,
+			DialContext:       (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext,
 		},
 	}
 	response, err := client.Get(baseURL + "/healthz")
@@ -461,12 +466,9 @@ func (c CLI) summary(args []string) error {
 		return err
 	}
 	defer state.store.Close()
-	filter := model.Filter{}
-	if *since != "all" {
-		filter.Since, err = usageServer.ParseSinceInLocation(*since, state.store.Location())
-		if err != nil {
-			return err
-		}
+	filter, err := usageServer.SinceFilter(*since, state.store.Location())
+	if err != nil {
+		return err
 	}
 	value, err := state.store.Summary(context.Background(), filter)
 	if err != nil {
@@ -505,7 +507,7 @@ func (c CLI) summary(args []string) error {
 
 func (c CLI) config(args []string) error {
 	if len(args) < 1 {
-		return errors.New("用法: codex-usage config add-home PATH")
+		return errors.New(c.tr("config.usage"))
 	}
 	paths, err := config.ResolvePaths()
 	if err != nil {
@@ -514,17 +516,17 @@ func (c CLI) config(args []string) error {
 	switch args[0] {
 	case "add-home":
 		if len(args) != 2 {
-			return errors.New("用法: codex-usage config add-home PATH")
+			return errors.New(c.tr("config.usage"))
 		}
 		added, err := config.AddHome(paths, args[1])
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(c.Stdout, "已添加额外 Codex Home:", added)
-		fmt.Fprintln(c.Stdout, "运行 codex-usage scan 开始统计。")
+		fmt.Fprintln(c.Stdout, c.tr("config.added"), added)
+		fmt.Fprintln(c.Stdout, c.tr("config.scan"))
 		return nil
 	default:
-		return fmt.Errorf("未知 config 子命令 %q", args[0])
+		return fmt.Errorf(c.tr("config.unknown"), args[0])
 	}
 }
 
@@ -578,25 +580,23 @@ func (c CLI) install(args []string) error {
 			fmt.Fprintln(c.Stderr, c.tr("install.oldState"), previous.StateDir)
 		}
 	}
-	cfg, err := config.Load(paths)
-	if err != nil {
-		return err
-	}
-	if explicitHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); explicitHome != "" {
-		if absoluteHome, absErr := filepath.Abs(explicitHome); absErr == nil {
-			cfg.ExtraCodexHomes = append(cfg.ExtraCodexHomes, absoluteHome)
-		}
-	}
 	if err := config.EnsurePrivateDir(paths.StateDir); err != nil {
 		return err
 	}
 	if err := platform.LockDown(paths.StateDir); err != nil {
 		fmt.Fprintln(c.Stderr, c.tr("install.permissions"), err)
 	}
-	if err := config.EnsurePrivateDir(paths.InstallDir); err != nil {
+	if err := os.MkdirAll(paths.InstallDir, 0o700); err != nil {
 		return err
 	}
-	if err := config.Save(paths, cfg); err != nil {
+	cfg, err := config.Update(paths, func(cfg *config.Config) {
+		if explicitHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); explicitHome != "" {
+			if absoluteHome, err := filepath.Abs(explicitHome); err == nil {
+				cfg.ExtraCodexHomes = append(cfg.ExtraCodexHomes, absoluteHome)
+			}
+		}
+	})
+	if err != nil {
 		return err
 	}
 	if !sameFilePath(source, destination) {
@@ -689,20 +689,20 @@ func (c CLI) uninstall(args []string) error {
 	for _, home := range homes {
 		changed, removeErr := config.RemoveLegacyManagedOTel(home)
 		if removeErr != nil {
-			return fmt.Errorf("移除 %s managed stanza: %w", home, removeErr)
+			return fmt.Errorf(c.tr("uninstall.legacyError"), home, removeErr)
 		}
 		if changed {
-			fmt.Fprintln(c.Stdout, "已移除旧版工具管理的 OTel 配置:", home)
+			fmt.Fprintf(c.Stdout, c.tr("install.legacyRemoved")+"\n", home)
 		}
 	}
 	if err := platform.RemoveInstalledExecutable(paths.InstalledEXE, paths.StateDir, *purge); err != nil {
 		return err
 	}
 	if *purge {
-		fmt.Fprintln(c.Stdout, "已卸载服务、工具和统计数据（不可从工具内恢复）。")
+		fmt.Fprintln(c.Stdout, c.tr("uninstall.purged"))
 	} else {
-		fmt.Fprintln(c.Stdout, "已卸载服务和工具；统计库保留在:", paths.Database)
-		fmt.Fprintln(c.Stdout, "如需删除数据，请显式运行 codex-usage uninstall --purge。")
+		fmt.Fprintln(c.Stdout, c.tr("uninstall.kept"), paths.Database)
+		fmt.Fprintln(c.Stdout, c.tr("uninstall.purgeHint"))
 	}
 	return nil
 }
@@ -862,20 +862,14 @@ func copyExecutable(source, destination string) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			removeErr := os.Remove(destination)
-			if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-				break
-			}
-			if time.Now().After(deadline) {
-				return removeErr
-			}
-			time.Sleep(100 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := os.Rename(tempName, destination)
+		if err == nil || runtime.GOOS != "windows" || time.Now().After(deadline) {
+			return err
 		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return os.Rename(tempName, destination)
 }
 
 func sameFilePath(a, b string) bool {

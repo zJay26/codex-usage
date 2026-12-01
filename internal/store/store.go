@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +30,10 @@ const (
 		AND e.reasoning_output_tokens<=e.output_tokens
 		AND (e.total_tokens=0 OR e.input_tokens+e.output_tokens=0
 			OR e.total_tokens=e.input_tokens+e.output_tokens)`
-	pricingClassSQL = `CASE
+	// Preserve per-event diagnostics and fractional Fast rounding. NULL groups
+	// only regular, safely summable events within the same pricing class.
+	pricingEventGroupSQL = `CASE WHEN e.service_mode IN ('fast','ultrafast') OR NOT (` + pricingAggregatableEventSQL + `) THEN e.id END`
+	pricingClassSQL      = `CASE
 		WHEN e.input_tokens=0 AND e.output_tokens=0 AND e.total_tokens>0 THEN 1
 		WHEN e.total_tokens=0 AND e.input_tokens+e.output_tokens>0 THEN 2
 		ELSE 0 END`
@@ -154,10 +156,10 @@ func Open(path string) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	for _, pragma := range []string{
+		"PRAGMA busy_timeout=5000",
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA foreign_keys=ON",
-		"PRAGMA busy_timeout=5000",
 	} {
 		if _, err := db.ExecContext(ctx, pragma); err != nil {
 			db.Close()
@@ -266,7 +268,6 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_events_usage_at ON usage_events(usage_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_session ON usage_events(session_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_provenance ON usage_events(provenance)`,
-		`CREATE INDEX IF NOT EXISTS idx_events_provenance_local_date ON usage_events(provenance,local_date)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_provenance_usage_at ON usage_events(provenance,usage_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_provenance_session_usage ON usage_events(provenance,session_id,usage_at)`,
 		`CREATE TABLE IF NOT EXISTS file_cursors (
@@ -360,6 +361,16 @@ func (s *Store) migrate(ctx context.Context) error {
 			}
 		}
 	}
+	// Old ledgers lack local_date and may contain duplicate warnings. Create
+	// these indexes after upgrading the columns and before recording warnings.
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_events_provenance_local_date ON usage_events(provenance,local_date)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_warnings_kind_path ON warnings(kind,path)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
 	if databaseVersion < 4 {
 		if _, err := tx.ExecContext(ctx,
 			`ALTER TABLE usage_events ADD COLUMN segment INTEGER NOT NULL DEFAULT 0`); err != nil &&
@@ -388,10 +399,6 @@ func (s *Store) migrate(ctx context.Context) error {
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, historicalRebuildReasonKey, reason); err != nil {
 			return err
 		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_warnings_kind_path ON warnings(kind,path)`); err != nil {
-		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('schema_version',?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strconv.Itoa(schemaVersion)); err != nil {
@@ -474,8 +481,13 @@ func migrateWarningsV2(ctx context.Context, tx *sql.Tx) error {
 }
 
 func (s *Store) ensureMachine(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var raw string
-	err := s.writer().QueryRowContext(ctx, `SELECT value FROM meta WHERE key='machine'`).Scan(&raw)
+	err = tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='machine'`).Scan(&raw)
 	if err == nil {
 		if err := json.Unmarshal([]byte(raw), &s.machine); err == nil && s.machine.ID != "" {
 			return nil
@@ -496,9 +508,12 @@ func (s *Store) ensureMachine(ctx context.Context) error {
 		Arch:     runtime.GOARCH,
 	}
 	data, _ := json.Marshal(s.machine)
-	_, err = s.writer().ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('machine',?)
+	_, err = tx.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('machine',?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, string(data))
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpsertSession(ctx context.Context, in model.SessionInfo) error {
@@ -1037,37 +1052,23 @@ func (s *Store) UpdateScanState(ctx context.Context, home, stateDB string, files
 		return err
 	}
 	defer rollback()
-	deleted, err := db.ExecContext(ctx, `DELETE FROM warnings
+	_, err = db.ExecContext(ctx, `DELETE FROM warnings
 		WHERE kind IN ('state_schema','state_rollout_missing')
 		AND (path=? OR path=(SELECT state_db FROM scan_state WHERE codex_home=?))
 		AND (path<>? OR kind<>? OR ?='')`, stateDB, home, stateDB, warningKind, warning)
 	if err != nil {
 		return err
 	}
-	changed, err := deleted.RowsAffected()
-	if err != nil {
-		return err
-	}
 	if warning != "" {
 		now := time.Now().Unix()
 		fp := hashString(warningKind + "\x00" + stateDB + "\x00" + warning)
-		updated, err := db.ExecContext(ctx, `INSERT INTO warnings(
+		_, err := db.ExecContext(ctx, `INSERT INTO warnings(
 			created_at,first_seen,occurrences,kind,path,detail,fingerprint) VALUES(?,?,?,?,?,?,?)
 			ON CONFLICT(kind,path) DO UPDATE SET created_at=excluded.created_at,
 			occurrences=warnings.occurrences+1,
 			detail=excluded.detail,fingerprint=excluded.fingerprint
 			WHERE warnings.detail<>excluded.detail`, now, now, 1, warningKind, stateDB, warning, fp)
 		if err != nil {
-			return err
-		}
-		count, err := updated.RowsAffected()
-		if err != nil {
-			return err
-		}
-		changed += count
-	}
-	if changed > 0 {
-		if _, err := db.ExecContext(ctx, `UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='data_revision'`); err != nil {
 			return err
 		}
 	}
@@ -1083,12 +1084,10 @@ func (s *Store) UpdateScanState(ctx context.Context, home, stateDB string, files
 
 func (s *Store) Summary(ctx context.Context, filter model.Filter) (model.Summary, error) {
 	where, args := canonicalWhere(filter, "e")
-	if requiresAttribution(filter) {
-		where, args = attributionWhere(filter, "e", false)
-	}
 	query := `SELECT COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
 		COALESCE(SUM(e.cache_write_input_tokens),0),COALESCE(SUM(e.output_tokens),0),
 		COALESCE(SUM(e.reasoning_output_tokens),0),COALESCE(SUM(e.total_tokens),0),
+		EXISTS(SELECT 1 FROM warnings WHERE ` + actionableWarningSQL + `),
 		COUNT(*),COUNT(DISTINCT NULLIF(e.session_id,'')),COALESCE(MIN(NULLIF(e.usage_at,0)),0),
 		COALESCE(MAX(e.usage_at),0),` + modeUsageSQL + ` FROM usage_events e WHERE ` + where
 	var out model.Summary
@@ -1096,7 +1095,7 @@ func (s *Store) Summary(ctx context.Context, filter model.Filter) (model.Summary
 	err := s.reader().QueryRowContext(ctx, query, args...).Scan(append([]any{
 		&out.Usage.Input, &out.Usage.CachedInput, &out.Usage.CacheWriteInput,
 		&out.Usage.Output, &out.Usage.ReasoningOutput, &out.Usage.Total,
-		&out.EventCount, &out.SessionCount, &first, &last}, modeUsageDest(&out.Modes)...)...)
+		&out.CoverageIncomplete, &out.EventCount, &out.SessionCount, &first, &last}, modeUsageDest(&out.Modes)...)...)
 	if err != nil {
 		return out, err
 	}
@@ -1104,17 +1103,11 @@ func (s *Store) Summary(ctx context.Context, filter model.Filter) (model.Summary
 	out.LastEvent = timeFromUnix(last)
 	out.GrandTotal = out.Usage.Total
 	out.Modes.Complete(out.Usage)
-	var warnings int64
-	_ = s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM warnings WHERE `+actionableWarningSQL).Scan(&warnings)
-	out.CoverageIncomplete = warnings > 0
 	return out, nil
 }
 
 func (s *Store) Timeseries(ctx context.Context, filter model.Filter, bucket string) ([]model.Point, error) {
 	where, args := canonicalWhere(filter, "e")
-	if requiresAttribution(filter) {
-		where, args = attributionWhere(filter, "e", false)
-	}
 	bucketColumn := "e.local_date"
 	if bucket == "hour" {
 		bucketColumn = "e.hour_start"
@@ -1139,15 +1132,19 @@ func (s *Store) Timeseries(ctx context.Context, filter model.Filter, bucket stri
 			&usage.Total}, modeUsageDest(&modes)...)...); err != nil {
 			return nil, err
 		}
-		layout := "2006-01-02"
+		var parsed time.Time
 		if bucket == "hour" {
-			layout = "2006-01-02T15"
-		}
-		parsed, _ := time.ParseInLocation(layout, key, time.UTC)
-		if bucket == "hour" {
-			unix, _ := strconv.ParseInt(key, 10, 64)
+			unix, err := strconv.ParseInt(key, 10, 64)
+			if err != nil {
+				return nil, err
+			}
 			parsed = time.Unix(unix, 0).UTC()
 			key = parsed.In(s.Location()).Format("2006-01-02T15")
+		} else {
+			parsed, err = time.Parse("2006-01-02", key)
+			if err != nil {
+				return nil, err
+			}
 		}
 		modes.Complete(usage)
 		out = append(out, model.Point{Time: parsed, Date: key, Usage: usage, Modes: modes})
@@ -1175,10 +1172,7 @@ func (s *Store) Breakdown(ctx context.Context, filter model.Filter, dimension st
 	if limit <= 0 || limit > 500 {
 		limit = 25
 	}
-	where, args := canonicalWithFallbackWhere(filter, "e")
-	if requiresAttribution(filter) || dimension == "project" || dimension == "thread" {
-		where, args = attributionWhere(filter, "e", true)
-	}
+	where, args := canonicalWhere(filter, "e")
 	args = append(args, limit)
 	query := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'未知') AS item,
 		COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
@@ -1255,7 +1249,7 @@ func (s *Store) Sessions(ctx context.Context, filter model.Filter, limit, offset
 	if offset < 0 {
 		offset = 0
 	}
-	where, args := attributionWhere(filter, "e", true)
+	where, args := canonicalWhere(filter, "e")
 	query := sessionRowsSQL(where)
 	baseArgs := append([]any{}, args...)
 	args = append(args, limit, offset)
@@ -1298,7 +1292,7 @@ func (s *Store) WalkSessionPricingAggregates(ctx context.Context, filter model.F
 	if len(sessionIDs) > 500 {
 		return fmt.Errorf("Session 费用估算最多支持 500 项")
 	}
-	where, args := attributionWhere(filter, "e", true)
+	where, args := canonicalWhere(filter, "e")
 	sessionExpr := "COALESCE(NULLIF(e.session_id,''),'jsonl-unknown')"
 	placeholders := make([]string, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
@@ -1314,49 +1308,18 @@ func (s *Store) WalkSessionPricingAggregates(ctx context.Context, filter model.F
 		COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
 		COALESCE(SUM(e.cache_write_input_tokens),0),COALESCE(SUM(e.output_tokens),0),
 		COALESCE(SUM(e.reasoning_output_tokens),0),COALESCE(SUM(e.total_tokens),0)
-		FROM usage_events e WHERE `+where+` AND `+pricingAggregatableEventSQL+`
-		GROUP BY `+sessionExpr+`,e.model,e.service_mode,CASE WHEN e.service_mode IN ('fast','ultrafast') THEN e.id ELSE '' END,`+pricingClassSQL, args...)
+		FROM usage_events e WHERE `+where+`
+		GROUP BY `+sessionExpr+`,e.model,e.service_mode,`+pricingEventGroupSQL+`,`+pricingClassSQL, args...)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var event model.UsageEvent
 		var usageAt int64
 		if err := rows.Scan(&event.SessionID, &event.Model, &event.ServiceMode.ServiceMode, &usageAt,
 			&event.Usage.Input, &event.Usage.CachedInput, &event.Usage.CacheWriteInput,
 			&event.Usage.Output, &event.Usage.ReasoningOutput, &event.Usage.Total); err != nil {
-			rows.Close()
-			return err
-		}
-		event.Timestamp = timeFromUnix(usageAt)
-		if err := fn(event); err != nil {
-			rows.Close()
-			return err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-
-	invalidArgs := append([]any{}, args...)
-	invalidRows, err := s.reader().QueryContext(ctx, `SELECT `+sessionExpr+`,usage_at,model,service_mode,
-		input_tokens,cached_input_tokens,cache_write_input_tokens,output_tokens,
-		reasoning_output_tokens,total_tokens
-		FROM usage_events e WHERE `+where+` AND NOT (`+pricingAggregatableEventSQL+`)`, invalidArgs...)
-	if err != nil {
-		return err
-	}
-	defer invalidRows.Close()
-	for invalidRows.Next() {
-		var event model.UsageEvent
-		var usageAt int64
-		if err := invalidRows.Scan(&event.SessionID, &usageAt, &event.Model, &event.ServiceMode.ServiceMode,
-			&event.Usage.Input, &event.Usage.CachedInput, &event.Usage.CacheWriteInput,
-			&event.Usage.Output, &event.Usage.ReasoningOutput, &event.Usage.Total); err != nil {
 			return err
 		}
 		event.Timestamp = timeFromUnix(usageAt)
@@ -1364,18 +1327,14 @@ func (s *Store) WalkSessionPricingAggregates(ctx context.Context, filter model.F
 			return err
 		}
 	}
-	return invalidRows.Err()
-}
-
-func (s *Store) Events(ctx context.Context, query EventQuery) ([]model.UsageEvent, error) {
-	return s.queryEvents(ctx, query, false)
+	return rows.Err()
 }
 
 // WalkEvents traverses the canonical export view in one stable SQLite read
 // snapshot. A total ordering avoids duplicate or skipped rows when timestamps
 // are equal, while avoiding the repeated work of OFFSET pagination.
 func (s *Store) WalkEvents(ctx context.Context, filter model.Filter, fn func(model.UsageEvent) error) error {
-	where, args := canonicalWithFallbackWhere(filter, "e")
+	where, args := canonicalWhere(filter, "e")
 	rows, err := s.reader().QueryContext(ctx, `SELECT id,usage_at,local_date,local_hour,observed_at,machine_id,
 		session_id,turn_id,model,source,agent_type,project_path,thread_title,
 		input_tokens,cached_input_tokens,cache_write_input_tokens,output_tokens,
@@ -1397,20 +1356,11 @@ func (s *Store) WalkEvents(ctx context.Context, filter model.Filter, fn func(mod
 	return rows.Err()
 }
 
-// PricingEvents applies the same canonical source and attribution rules as the
-// aggregate APIs, while still exposing normalized events to the estimator.
-func (s *Store) PricingEvents(ctx context.Context, query EventQuery) ([]model.UsageEvent, error) {
-	return s.queryEvents(ctx, query, true)
-}
-
 // WalkPricingEvents streams the canonical pricing view through one SQL query.
 // Cost estimation does not require event ordering, so this avoids repeatedly
 // sorting and rescanning the same canonical view for OFFSET pages.
 func (s *Store) WalkPricingEvents(ctx context.Context, filter model.Filter, fn func(model.UsageEvent) error) error {
-	where, args := canonicalWithFallbackWhere(filter, "e")
-	if requiresAttribution(filter) {
-		where, args = attributionWhere(filter, "e", true)
-	}
+	where, args := canonicalWhere(filter, "e")
 	rows, err := s.reader().QueryContext(ctx, `SELECT id,usage_at,local_date,local_hour,observed_at,machine_id,
 		session_id,turn_id,model,source,agent_type,project_path,thread_title,
 		input_tokens,cached_input_tokens,cache_write_input_tokens,output_tokens,
@@ -1437,58 +1387,24 @@ func (s *Store) WalkPricingEvents(ctx context.Context, filter model.Filter, fn f
 // Rows that are unsafe to aggregate remain individual so pricing diagnostics
 // are byte-for-byte equivalent to evaluating raw events.
 func (s *Store) WalkPricingAggregates(ctx context.Context, filter model.Filter, fn func(model.UsageEvent) error) error {
-	where, args := canonicalWithFallbackWhere(filter, "e")
-	if requiresAttribution(filter) {
-		where, args = attributionWhere(filter, "e", true)
-	}
+	where, args := canonicalWhere(filter, "e")
 	rows, err := s.reader().QueryContext(ctx, `SELECT e.local_date,e.model,e.service_mode,
 		COALESCE(MIN(NULLIF(e.usage_at,0)),0),
 		COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
 		COALESCE(SUM(e.cache_write_input_tokens),0),COALESCE(SUM(e.output_tokens),0),
 		COALESCE(SUM(e.reasoning_output_tokens),0),COALESCE(SUM(e.total_tokens),0)
-		FROM usage_events e WHERE `+where+` AND `+pricingAggregatableEventSQL+`
-		GROUP BY e.local_date,e.model,e.service_mode,CASE WHEN e.service_mode IN ('fast','ultrafast') THEN e.id ELSE '' END,`+pricingClassSQL, args...)
+		FROM usage_events e WHERE `+where+`
+		GROUP BY e.local_date,e.model,e.service_mode,`+pricingEventGroupSQL+`,`+pricingClassSQL, args...)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var event model.UsageEvent
 		var usageAt int64
 		if err := rows.Scan(&event.LocalDate, &event.Model, &event.ServiceMode.ServiceMode, &usageAt,
 			&event.Usage.Input, &event.Usage.CachedInput, &event.Usage.CacheWriteInput,
 			&event.Usage.Output, &event.Usage.ReasoningOutput, &event.Usage.Total); err != nil {
-			rows.Close()
-			return err
-		}
-		event.Timestamp = timeFromUnix(usageAt)
-		if err := fn(event); err != nil {
-			rows.Close()
-			return err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-
-	invalidArgs := append([]any{}, args...)
-	invalidRows, err := s.reader().QueryContext(ctx, `SELECT usage_at,local_date,model,service_mode,
-		input_tokens,cached_input_tokens,cache_write_input_tokens,output_tokens,
-		reasoning_output_tokens,total_tokens
-		FROM usage_events e WHERE `+where+` AND NOT (`+pricingAggregatableEventSQL+`)`, invalidArgs...)
-	if err != nil {
-		return err
-	}
-	defer invalidRows.Close()
-	for invalidRows.Next() {
-		var event model.UsageEvent
-		var usageAt int64
-		if err := invalidRows.Scan(&usageAt, &event.LocalDate, &event.Model, &event.ServiceMode.ServiceMode,
-			&event.Usage.Input, &event.Usage.CachedInput, &event.Usage.CacheWriteInput,
-			&event.Usage.Output, &event.Usage.ReasoningOutput, &event.Usage.Total); err != nil {
 			return err
 		}
 		event.Timestamp = timeFromUnix(usageAt)
@@ -1496,20 +1412,17 @@ func (s *Store) WalkPricingAggregates(ctx context.Context, filter model.Filter, 
 			return err
 		}
 	}
-	return invalidRows.Err()
+	return rows.Err()
 }
 
-func (s *Store) queryEvents(ctx context.Context, query EventQuery, pricingView bool) ([]model.UsageEvent, error) {
+func (s *Store) Events(ctx context.Context, query EventQuery) ([]model.UsageEvent, error) {
 	if query.Limit <= 0 || query.Limit > 10000 {
 		query.Limit = 1000
 	}
 	if query.Offset < 0 {
 		query.Offset = 0
 	}
-	where, args := canonicalWithFallbackWhere(query.Filter, "e")
-	if pricingView && requiresAttribution(query.Filter) {
-		where, args = attributionWhere(query.Filter, "e", true)
-	}
+	where, args := canonicalWhere(query.Filter, "e")
 	args = append(args, query.Limit, query.Offset)
 	rows, err := s.reader().QueryContext(ctx, `SELECT id,usage_at,local_date,local_hour,observed_at,machine_id,
 		session_id,turn_id,model,source,agent_type,project_path,thread_title,
@@ -1553,28 +1466,21 @@ func scanUsageEvent(scanner usageEventScanner) (model.UsageEvent, error) {
 }
 
 func (s *Store) Status(ctx context.Context) (Status, error) {
-	revision, err := s.DataRevision(ctx)
-	if err != nil {
-		return Status{}, err
-	}
-	out := Status{Machine: s.machine, DatabasePath: s.path, AccountingMode: "jsonl_only", DataRevision: revision, AccountingTimezone: s.Location().String()}
-	out.ModeBackfill, _ = s.DiagnosticProgress(ctx)
+	out := Status{Machine: s.machine, DatabasePath: s.path, AccountingMode: "jsonl_only", AccountingTimezone: s.Location().String()}
 	reader := s.reader()
-	_ = reader.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='accounting_upgrade_note'`).Scan(&out.AccountingUpgradeNote)
-	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_events`).Scan(&out.EventCount); err != nil {
+	err := reader.QueryRowContext(ctx, `SELECT
+		(SELECT value FROM meta WHERE key='data_revision'),
+		COALESCE((SELECT value FROM meta WHERE key='accounting_upgrade_note'),''),
+		(SELECT COUNT(*) FROM usage_events WHERE provenance='session_jsonl'),
+		(SELECT COUNT(*) FROM sessions),
+		(SELECT COUNT(*) FROM warnings WHERE `+actionableWarningSQL+`)`).
+		Scan(&out.DataRevision, &out.AccountingUpgradeNote, &out.EventCount, &out.SessionCount, &out.WarningCount)
+	if err != nil {
 		return out, err
 	}
-	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`).Scan(&out.SessionCount); err != nil {
+	out.ModeBackfill, err = s.DiagnosticProgress(ctx)
+	if err != nil {
 		return out, err
-	}
-	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM warnings WHERE `+actionableWarningSQL).Scan(&out.WarningCount); err != nil {
-		return out, err
-	}
-	var scan int64
-	_ = reader.QueryRowContext(ctx, `SELECT COALESCE(MAX(last_scan),0) FROM scan_state`).Scan(&scan)
-	if scan > 0 {
-		value := timeFromUnix(scan)
-		out.LastScan = &value
 	}
 	rows, err := reader.QueryContext(ctx, `SELECT codex_home,last_scan,state_db,files_scanned,warning
 		FROM scan_state ORDER BY codex_home`)
@@ -1591,15 +1497,22 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 		if last > 0 {
 			value := timeFromUnix(last)
 			item.LastScan = &value
+			if out.LastScan == nil || value.After(*out.LastScan) {
+				out.LastScan = &value
+			}
 		}
 		out.CodexHomes = append(out.CodexHomes, item)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) Vacuum(ctx context.Context) error {
-	_, err := s.writer().ExecContext(ctx, `PRAGMA optimize`)
-	return err
+// The ledger stores whole seconds. For both >= since and < until, rounding
+// the bound up compares those stored instants correctly with fractional times.
+func ceilUnixSecond(t time.Time) int64 {
+	if t.Nanosecond() != 0 {
+		return t.Unix() + 1
+	}
+	return t.Unix()
 }
 
 func canonicalWhere(filter model.Filter, alias string) (string, []any) {
@@ -1618,14 +1531,14 @@ func canonicalWhere(filter model.Filter, alias string) (string, []any) {
 		args = append(args, filter.SinceDate)
 	} else if !filter.Since.IsZero() {
 		parts = append(parts, alias+".usage_at>=?")
-		args = append(args, filter.Since.Unix())
+		args = append(args, ceilUnixSecond(filter.Since))
 	}
 	if filter.UntilDate != "" {
 		parts = append(parts, alias+".local_date<?")
 		args = append(args, filter.UntilDate)
 	} else if !filter.Until.IsZero() {
 		parts = append(parts, alias+".usage_at<?")
-		args = append(args, filter.Until.Unix())
+		args = append(args, ceilUnixSecond(filter.Until))
 	}
 	for column, value := range map[string]string{
 		"model": filter.Model, "source": filter.Source, "agent_type": filter.AgentType,
@@ -1656,18 +1569,6 @@ func canonicalWhere(filter model.Filter, alias string) (string, []any) {
 		args = append(args, values...)
 	}
 	return strings.Join(parts, " AND "), args
-}
-
-func canonicalWithFallbackWhere(filter model.Filter, alias string) (string, []any) {
-	return canonicalWhere(filter, alias)
-}
-
-func requiresAttribution(filter model.Filter) bool {
-	return filter.Project != "" || filter.SessionID != ""
-}
-
-func attributionWhere(filter model.Filter, alias string, includeFallback bool) (string, []any) {
-	return canonicalWhere(filter, alias)
 }
 
 // ReadStateThreads reads only metadata from a Codex state database. It probes
@@ -1761,19 +1662,21 @@ func ReadStateThreads(ctx context.Context, path, codexHome string) ([]model.Sess
 }
 
 func FindLatestStateDB(home string) string {
-	matches, _ := filepath.Glob(filepath.Join(home, "state_*.sqlite"))
-	sort.Slice(matches, func(i, j int) bool {
-		a, ea := os.Stat(matches[i])
-		b, eb := os.Stat(matches[j])
-		if ea != nil || eb != nil {
-			return matches[i] > matches[j]
+	entries, _ := os.ReadDir(home)
+	var newest string
+	var modified time.Time
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "state_") || !strings.HasSuffix(name, ".sqlite") {
+			continue
 		}
-		return a.ModTime().After(b.ModTime())
-	})
-	if len(matches) == 0 {
-		return ""
+		path := filepath.Join(home, name)
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && (newest == "" || info.ModTime().After(modified)) {
+			newest, modified = path, info.ModTime()
+		}
 	}
-	return matches[0]
+	return newest
 }
 
 func unixOrZero(t time.Time) int64 {
@@ -1857,13 +1760,6 @@ func compactStateSource(value string) string {
 	default:
 		return "structured"
 	}
-}
-
-func sameDatabasePath(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func newUUID() string {

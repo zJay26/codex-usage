@@ -104,7 +104,7 @@ func TestResponseLegacyTransitionAndTurnScope(t *testing.T) {
 
 func TestResponseForkOwnershipAndPartialAppend(t *testing.T) {
 	st, home, path := accountingFixture(t)
-	appendAccounting(t, path, `{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}`+"\n"+accountingTurn("parent-turn")+responseN("parent", "parent-turn", "parent-response", 100, 100))
+	appendAccounting(t, path, `{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"spawner"}}}}}`+"\n"+accountingTurn("parent-turn")+responseN("parent", "parent-turn", "parent-response", 100, 100))
 	scanResponses(t, st, home)
 	accountingTotal(t, st, 0)
 	// Explicit response ownership can resolve a fork with no task_started or token_count.
@@ -115,6 +115,10 @@ func TestResponseForkOwnershipAndPartialAppend(t *testing.T) {
 	appendAccounting(t, path, r[len(r)/2:])
 	scanResponses(t, st, home)
 	accountingTotal(t, st, 20)
+	relationships, err := st.SessionRelationships(context.Background())
+	if child := relationships["child"]; err != nil || child.ForkedFromID != "parent" || child.ParentSessionID != "spawner" {
+		t.Fatalf("missing owner metadata after the first child record: %+v, %v", child, err)
+	}
 	appendAccounting(t, path, responseN("parent", "parent-turn", "parent-again", 30, 130))
 	scanResponses(t, st, home)
 	accountingTotal(t, st, 20)

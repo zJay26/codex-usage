@@ -44,4 +44,4 @@ schema v7 到 v8 为增量迁移，不清除账目或扫描游标，不要求全
 
 运行 `go test ./...`、`go vet ./...`、`npm test`、`git diff --check`。测试覆盖模式切换、缺失字段、伪字段、重启与日志轮换、证据冲突、增量迁移、定价与模式筛选、缓存隔离和响应式界面。
 
-可选本机验收：先使用 SQLite online backup 将账目复制到 `dist/fast-acceptance/usage.sqlite`，再设置 `CODEX_USAGE_AUDIT_COPY` 和 `CODEX_USAGE_AUDIT_HOME`，运行 `go test ./internal/usage -run '^TestModeBackfillLocalSnapshot$' -v -count=1`。它只更新副本的模式，比较补齐前后的原始事件 SHA-256，并输出同目录的 `audit.json`。
+可选本机验收：先使用 SQLite online backup 将账目复制到 `dist/fast-acceptance/usage.sqlite`，再设置 `CODEX_USAGE_AUDIT_COPY` 和 `CODEX_USAGE_AUDIT_HOME`，运行 `go test ./internal/usage -run '^TestModeBackfillLocalSnapshot$' -v -count=1`。它只更新副本的模式，比较补齐前后的原始事件 SHA-256，并输出同目录的 `audit.json`。如需核对特定 Fast 回合，可以在本机将 `CODEX_USAGE_AUDIT_SAMPLES` 设为 JSON 数组，每个对象包含 `session_id` 和 `turn_id`。

@@ -160,5 +160,17 @@ func migrateAccounting(ctx context.Context, tx *sql.Tx, version int) error {
 			}
 		}
 	}
+	// Repeated observations of the same warning only change its occurrence
+	// count. Invalidate summary caches when a warning appears, changes or clears.
+	for _, event := range []struct{ name, clause string }{
+		{"insert", "AFTER INSERT ON warnings"},
+		{"delete", "AFTER DELETE ON warnings"},
+		{"detail", "AFTER UPDATE OF detail ON warnings WHEN OLD.detail <> NEW.detail"},
+	} {
+		if _, err := tx.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS revision_warnings_`+event.name+` `+event.clause+
+			` BEGIN UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='data_revision'; END`); err != nil {
+			return err
+		}
+	}
 	return nil
 }

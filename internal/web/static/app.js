@@ -111,15 +111,15 @@ const state = {
   detailDimension: "model",
   filters: {},
   status: null,
-  overview: null,
   hourlyLoaded: false,
   hourlyDate: "",
+  followHourlyDate: true,
   hourlyNavigationDirection: 0,
   hourlyPoints: [],
   hourlyPointDate: "",
   pulsePoints: [],
   pulseDate: "",
-  monthCursor: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  monthCursor: null,
   selectedDate: "",
   monthReport: null,
   dailyInitialSelection: true,
@@ -136,6 +136,7 @@ const state = {
 
 const responseCache = new Map();
 const inflightRequests = new Map();
+const DATA_CACHE_LIMIT = 128;
 const DATA_CACHE_TTL = 5 * 60_000;
 const VISIBLE_STATUS_POLL_MS = 30_000;
 const HIDDEN_STATUS_POLL_MS = 10 * 60_000;
@@ -158,18 +159,20 @@ const addDays = (value, amount) => {
   return date;
 };
 let measurementTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const measuredDateKey = (date) => { const p=Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: measurementTimezone, year:"numeric",month:"2-digit",day:"2-digit" }).formatToParts(date).map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}`; };
-const todayKey = () => measuredDateKey(new Date());
+const minuteFormatter = () => new Intl.DateTimeFormat("en-CA", {
+  timeZone: measurementTimezone, year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+});
+let ledgerClock = minuteFormatter();
 const measuredMinute = (date) => {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
-    timeZone: measurementTimezone, year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-  }).formatToParts(date).map((part) => [part.type, part.value]));
+  const parts = Object.fromEntries(ledgerClock.formatToParts(date).map((part) => [part.type, part.value]));
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
 };
+const measuredDateKey = (date) => measuredMinute(date).slice(0, 10);
+const todayKey = () => measuredDateKey(new Date());
+const accountingMonth = () => dateFromKey(`${todayKey().slice(0, 7)}-01`);
 const emptyUsage = () => ({ input: 0, cached_input: 0, cache_write_input: 0, output: 0, reasoning_output: 0, total: 0 });
 const usageTotal = (usage = {}) => Number(usage.total || (Number(usage.input || 0) + Number(usage.output || 0)) || 0);
-const hourKey = (date) => `${dateKey(date)}T${pad2(date.getHours())}`;
 
 function latestCompleteHour(now = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en",{timeZone:measurementTimezone,minute:"2-digit",second:"2-digit"}).formatToParts(now).map(p=>[p.type,p.value]));
@@ -300,7 +303,7 @@ function syncRangeControls() {
     : t("details.pickDate");
 }
 
-function monthBounds(cursor = state.monthCursor) {
+function monthBounds(cursor = state.monthCursor || accountingMonth()) {
   const start = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
   const end = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
   return { since: dateKey(start), until: dateKey(end) };
@@ -352,7 +355,13 @@ async function api(path, options = {}) {
   const key = `${requestGeneration}:${method} ${path}`;
   if (cacheable) {
     const cached = responseCache.get(key);
-    if (cached && cached.expires > Date.now()) return cached.payload;
+    if (cached) {
+      responseCache.delete(key);
+      if (cached.expires > Date.now()) {
+        responseCache.set(key, cached);
+        return cached.payload;
+      }
+    }
     if (inflightRequests.has(key)) return inflightRequests.get(key);
   }
   const request = (async () => {
@@ -369,7 +378,10 @@ async function api(path, options = {}) {
       error.payload = payload;
       throw error;
     }
-    if (cacheable && requestGeneration === cacheGeneration) responseCache.set(key, { payload, expires: Date.now() + DATA_CACHE_TTL });
+    if (cacheable && requestGeneration === cacheGeneration) {
+      if (responseCache.size >= DATA_CACHE_LIMIT) responseCache.delete(responseCache.keys().next().value);
+      responseCache.set(key, { payload, expires: Date.now() + DATA_CACHE_TTL });
+    }
     return payload;
   })();
   if (cacheable) inflightRequests.set(key, request);
@@ -487,16 +499,21 @@ async function loadStatus() {
   const payload = await api("/api/v1/status");
   state.status = payload;
   const status = payload.status || {};
-  if (status.accounting_timezone) measurementTimezone = status.accounting_timezone;
+  if (status.accounting_timezone && status.accounting_timezone !== measurementTimezone) {
+    measurementTimezone = status.accounting_timezone;
+    ledgerClock = minuteFormatter();
+  }
   syncCustomRangeControls();
   $("#measurementTimezone").textContent = t("time.measurement", {zone:measurementTimezone});
   const revision = status.data_revision == null ? null : String(status.data_revision);
-  const changed = (state.dataRevision !== null && revision !== null && revision !== state.dataRevision) || (state.pricingRevision != null && payload.pricing_revision != null && state.pricingRevision !== payload.pricing_revision);
+  const revisionChanged = (state.dataRevision !== null && revision !== null && revision !== state.dataRevision) || (state.pricingRevision != null && payload.pricing_revision != null && state.pricingRevision !== payload.pricing_revision);
   state.pricingRevision = payload.pricing_revision;
-  if (changed) {
-    invalidateDataCache();
-    state.filterOptions = null;
-  }
+  const closedHour = latestCompleteHour().getTime();
+  const clockChanged = state.closedHour != null && state.closedHour !== closedHour;
+  if (clockChanged && state.followHourlyDate) state.hourlyDate = "";
+  state.closedHour = closedHour;
+  if (revisionChanged) state.filterOptions = null;
+  if (revisionChanged || clockChanged) invalidateDataCache();
   state.dataRevision = revision;
   const machine = status.machine || {};
   const machineName = machine.label || machine.hostname || t("common.localMachine");
@@ -520,7 +537,7 @@ async function loadStatus() {
   }
   state.statusQualityNotes = notes;
   renderQualityBanner();
-  return changed;
+  return revisionChanged || clockChanged;
 }
 
 function hydrateSelect(selector, items, placeholder) {
@@ -586,6 +603,7 @@ function resetDataSelections() {
   const filteredDate = state.filters.date || "";
   const parsed = dateFromKey(filteredDate);
   if (filteredDate && !Number.isNaN(parsed.getTime()) && dateKey(parsed) === filteredDate) {
+    state.followHourlyDate = false;
     state.hourlyDate = filteredDate;
     state.monthCursor = new Date(parsed.getFullYear(), parsed.getMonth(), 1);
     state.selectedDate = filteredDate;
@@ -598,10 +616,11 @@ function resetDataSelections() {
 
 function applyFiltersFromForm() {
   if (!$("#filterForm").reportValidity()) return;
-  const filters = {};
+  const filters = { ...state.filters };
   for (const [key, meta] of Object.entries(FILTER_FIELDS)) {
     const value = $(meta.selector).value;
     if (value) filters[key] = value;
+    else delete filters[key];
   }
   state.filters = filters;
   resetDataSelections();
@@ -654,12 +673,10 @@ async function loadOverview({ preserve = false } = {}) {
   await Promise.all([
     api(apiURL("/api/v1/summary", bounds)).then((summary) => {
       if (serial !== state.requestSerial.overview) return;
-      state.overview = { ...(state.overview || {}), summary };
       renderOverviewSummary(summary);
     }).catch((error) => { firstError ||= error; }),
     api(apiURL("/api/v1/cost-estimate", { ...bounds, bucket: "day", ...(custom ? { fill_days: "0" } : {}) })).then((cost) => {
       if (serial !== state.requestSerial.overview) return;
-      state.overview = { ...(state.overview || {}), cost };
       renderOverviewCost(cost);
     }).catch((error) => { firstError ||= error; })
   ]);
@@ -752,7 +769,7 @@ function prefetchHourlyNeighbors(windows) {
     .filter((value) => value <= todayKey());
   for (const date of dates) {
     api(apiURL("/api/v1/timeseries", {
-      date, complete_hours: 1, bucket: "hour"
+      date, bucket: "hour", complete_hours: 1
     })).catch(() => {});
   }
 }
@@ -766,9 +783,10 @@ function animateHourlyChart(direction) {
 }
 
 function navigateHourlyDate(value, direction = 0) {
+  state.followHourlyDate = false;
   const next = normalizeHourlyDate(value);
-  if (next === state.hourlyDate && state.hourlyLoaded) {
-    syncHourlyNavigator(hourlyWindow(next));
+  if (next === state.hourlyDate && state.hourlyWindow?.date === next && state.hourlyLoaded) {
+    syncHourlyNavigator(state.hourlyWindow);
     return;
   }
   state.hourlyNavigationDirection = direction || (next < state.hourlyDate ? -1 : 1);
@@ -1122,6 +1140,7 @@ function renderOverviewModels(models) {
 
 async function loadDaily({ preserve = false } = {}) {
   const serial = ++state.requestSerial.daily;
+  state.monthCursor ||= accountingMonth();
   const bounds = monthBounds();
   $("#monthLabel").textContent = i18n.formatDate(state.monthCursor, { year: "numeric", month: "long" });
   syncDailyNavigator();
@@ -1131,7 +1150,7 @@ async function loadDaily({ preserve = false } = {}) {
     const report = await api(apiURL("/api/v1/cost-estimate", { ...bounds, bucket: "day" }));
     if (serial !== state.requestSerial.daily) return;
     const nonzero = (report.points || []).filter((point) => usageTotal(point.usage) > 0);
-    if (state.dailyInitialSelection && !nonzero.some((point) => point.date === todayKey()) && !nonzero.length) {
+    if (state.dailyInitialSelection && !nonzero.length) {
       // Finding the latest active day only needs the lightweight token series;
       // an all-history cost estimate would unnecessarily price every event.
       const history = await api(apiURL("/api/v1/timeseries", { bucket: "day" }));
@@ -1179,7 +1198,7 @@ function syncDailyNavigator() {
   picker.value = state.selectedDate || fallback;
   picker.max = todayKey();
   syncDatePickerDisplay("dailyDate", picker.value);
-  const currentMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const currentMonth = accountingMonth();
   $("#nextMonth").disabled = state.monthCursor >= currentMonth;
   $("#currentDay").disabled = state.selectedDate === todayKey();
 }
@@ -1226,6 +1245,7 @@ function renderCalendar(report) {
   const byDate = new Map(points.map((point) => [point.date, point]));
   const max = Math.max(...points.map((point) => usageTotal(point.usage)), 1);
   const first = new Date(state.monthCursor.getFullYear(), state.monthCursor.getMonth(), 1);
+  const today = todayKey();
   const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
   const leading = (first.getDay() + 6) % 7;
   const cells = [];
@@ -1238,7 +1258,7 @@ function renderCalendar(report) {
     const selected = date === state.selectedDate;
     const hasCost = Number(point.estimate?.priced_tokens || 0) > 0;
     const aria = t("dynamic.calendarDayAria", { day: i18n.formatNumber(day), tokens: fullToken(total), estimate: estimateLabel(point.estimate) });
-    cells.push(`<button class="calendar-day pressable ${selected ? "selected" : ""} ${date === todayKey() ? "today" : ""} ${total ? "" : "zero"}" type="button" role="gridcell" data-calendar-date="${date}" aria-selected="${selected}" tabindex="${selected ? "0" : "-1"}" aria-label="${escapeHTML(`${aria} / ${modeText(point)}`)}"><span class="day-number">${i18n.formatNumber(day)}</span>${hasCost ? '<i class="cost-marker" aria-hidden="true"></i>' : ""}<span class="day-usage" aria-hidden="true"><i style="--day-strength:${strength}%"></i></span><span class="day-amount">${formatToken(usageTotal(point.usage))}</span><small class="day-fast-amount">${usageTotal(modesFor(point).ultrafast) ? t("mode.accelerated") : "Fast"} ${formatToken(usageTotal(modesFor(point).fast))}</small></button>`);
+    cells.push(`<button class="calendar-day pressable ${selected ? "selected" : ""} ${date === today ? "today" : ""} ${total ? "" : "zero"}" type="button" role="gridcell" data-calendar-date="${date}" aria-selected="${selected}" tabindex="${selected ? "0" : "-1"}" aria-label="${escapeHTML(`${aria} / ${modeText(point)}`)}"><span class="day-number">${i18n.formatNumber(day)}</span>${hasCost ? '<i class="cost-marker" aria-hidden="true"></i>' : ""}<span class="day-usage" aria-hidden="true"><i style="--day-strength:${strength}%"></i></span><span class="day-amount">${formatToken(usageTotal(point.usage))}</span><small class="day-fast-amount">${usageTotal(modesFor(point).ultrafast) ? t("mode.accelerated") : "Fast"} ${formatToken(usageTotal(modesFor(point).fast))}</small></button>`);
   }
   while (cells.length % 7) cells.push(`<span class="calendar-blank" aria-hidden="true"></span>`);
   const grid = $("#calendarGrid");
@@ -1487,8 +1507,14 @@ function renderSessions(items, { estimatesPending = false } = {}) {
     return;
   }
   const tree = state.sessionView === "tree";
-  const ancestors = [];
-  if (tree) items = items.filter(item => { ancestors.length = item.depth;const visible = !ancestors.some(id => state.treeCollapsed.has(id));ancestors.push(item.session_id);return visible; });
+  if (tree) {
+    let collapsedDepth = Infinity;
+    items = items.filter((item) => {
+      if (item.depth > collapsedDepth) return false;
+      collapsedDepth = state.treeCollapsed.has(item.session_id) ? item.depth : Infinity;
+      return true;
+    });
+  }
   container.innerHTML = items.map((item) => {
     const presentation = sessionEstimatePresentation(item.estimate || {});
     const active = state.filters.session_id === item.session_id;
@@ -1590,9 +1616,10 @@ async function loadWarnings() {
 }
 
 function setExportLinks() {
-  const bounds = currentBounds();
-  const csvPath = apiURL("/api/v1/export", { ...bounds, format: "csv" });
-  const jsonPath = apiURL("/api/v1/export", { ...bounds, format: "json" });
+  const query = { ...currentBounds() };
+  if (state.view === "details" && state.sessionSearch) query.q = state.sessionSearch;
+  const csvPath = apiURL("/api/v1/export", { ...query, format: "csv" });
+  const jsonPath = apiURL("/api/v1/export", { ...query, format: "json" });
   $("#exportCsv").href = window.CodexUsageDemo?.createExportURL?.("csv", csvPath) || csvPath;
   $("#exportJson").href = window.CodexUsageDemo?.createExportURL?.("json", jsonPath) || jsonPath;
 }

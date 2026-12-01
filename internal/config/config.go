@@ -12,8 +12,10 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 	"github.com/zJay26/codex-usage/internal/pricing"
 )
 
@@ -199,11 +201,11 @@ func Load(paths Paths) (Config, error) {
 		cfg.ScanIntervalSeconds = 600
 	}
 	cfg.ExtraCodexHomes = cleanHomes(cfg.ExtraCodexHomes)
-	// Before these IDs had public rates, users could save custom prices or
+	// Before a model has public rates, users can save custom prices or
 	// aliases for them. Use the new catalog without rejecting their config.
 	for name := range cfg.PricingOverrides {
 		rate, found, _ := pricing.Resolve(name, nil)
-		if found && (rate.CanonicalModel == "gpt-6.2-sol" || rate.CanonicalModel == "gpt-6.2-astra") {
+		if found && rate.CanonicalModel != "codex-auto-review" {
 			delete(cfg.PricingOverrides, name)
 		}
 	}
@@ -214,10 +216,34 @@ func Load(paths Paths) (Config, error) {
 	return cfg, nil
 }
 
-func Save(paths Paths, cfg Config) error {
+// Serialize read-modify-write operations on config.json. The lock has a
+// stable inode across atomic replacements and is released on process exit.
+var configWriteMu sync.Mutex
+
+func Update(paths Paths, change func(*Config)) (Config, error) {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
 	if err := EnsurePrivateDir(paths.StateDir); err != nil {
-		return err
+		return Config{}, err
 	}
+	lock, err := os.OpenFile(filepath.Join(paths.StateDir, ".codex-usage-config.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return Config{}, err
+	}
+	defer lock.Close()
+	if err := lockConfigFile(lock); err != nil {
+		return Config{}, err
+	}
+	cfg, err := Load(paths)
+	if err != nil {
+		return Config{}, err
+	}
+	change(&cfg)
+	err = writeConfig(paths, &cfg)
+	return cfg, err
+}
+
+func writeConfig(paths Paths, cfg *Config) error {
 	cfg.ExtraCodexHomes = cleanHomes(cfg.ExtraCodexHomes)
 	if cfg.ScanIntervalSeconds < 600 {
 		cfg.ScanIntervalSeconds = 600
@@ -258,12 +284,10 @@ func AddHome(paths Paths, raw string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("%s 不是目录", abs)
 	}
-	cfg, err := Load(paths)
+	_, err = Update(paths, func(cfg *Config) {
+		cfg.ExtraCodexHomes = append(cfg.ExtraCodexHomes, abs)
+	})
 	if err != nil {
-		return "", err
-	}
-	cfg.ExtraCodexHomes = append(cfg.ExtraCodexHomes, abs)
-	if err := Save(paths, cfg); err != nil {
 		return "", err
 	}
 	return abs, nil
@@ -300,8 +324,8 @@ func HasLegacyManagedOTel(home string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(data, []byte(legacyManagedBegin)) ||
-		bytes.Contains(data, []byte(previousManagedBegin())), nil
+	_, changed, err := stripLegacyManagedOTel(data)
+	return changed, err
 }
 
 // RemoveLegacyManagedOTel is upgrade cleanup for releases that used to add a
@@ -316,31 +340,9 @@ func RemoveLegacyManagedOTel(home string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	begin, endMarker := legacyManagedBegin, legacyManagedEnd
-	start := bytes.Index(data, []byte(begin))
-	if start < 0 {
-		begin, endMarker = previousManagedBegin(), previousManagedEnd()
-		start = bytes.Index(data, []byte(begin))
-		if start < 0 {
-			return false, nil
-		}
-	}
-	endRel := bytes.Index(data[start:], []byte(endMarker))
-	if endRel < 0 {
-		return false, fmt.Errorf("发现不完整的 codex-usage managed stanza，拒绝自动修改")
-	}
-	end := start + endRel + len(endMarker)
-	if end < len(data) && data[end] == '\r' {
-		end++
-	}
-	if end < len(data) && data[end] == '\n' {
-		end++
-	}
-	updated := append([]byte{}, data[:start]...)
-	updated = append(updated, data[end:]...)
-	updated = bytes.TrimRight(updated, "\r\n")
-	if len(updated) > 0 {
-		updated = append(updated, '\n')
+	updated, changed, err := stripLegacyManagedOTel(data)
+	if err != nil || !changed {
+		return false, err
 	}
 	var parsed map[string]any
 	if len(updated) > 0 {
@@ -352,6 +354,60 @@ func RemoveLegacyManagedOTel(home string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// Only standalone TOML comments delimit our blocks. The same text may
+// occur in user strings, including on its own line in a multiline string.
+func stripLegacyManagedOTel(data []byte) ([]byte, bool, error) {
+	if !bytes.Contains(data, []byte(legacyManagedBegin)) && !bytes.Contains(data, []byte(previousManagedBegin())) {
+		return data, false, nil
+	}
+	var updated bytes.Buffer
+	parser := unstable.Parser{KeepComments: true}
+	parser.Reset(data)
+	start, copied := 0, 0
+	expectedEnd := ""
+	for parser.NextExpression() {
+		node := parser.Expression()
+		if node.Kind != unstable.Comment {
+			continue
+		}
+		comment := string(bytes.TrimSpace(node.Data))
+		switch comment {
+		case legacyManagedBegin, previousManagedBegin():
+			if expectedEnd != "" {
+				return nil, false, fmt.Errorf("发现嵌套的 managed stanza，拒绝自动修改")
+			}
+			start = bytes.LastIndexByte(data[:node.Raw.Offset], '\n') + 1
+			expectedEnd = legacyManagedEnd
+			if comment == previousManagedBegin() {
+				expectedEnd = previousManagedEnd()
+			}
+		case legacyManagedEnd, previousManagedEnd():
+			if comment != expectedEnd {
+				return nil, false, fmt.Errorf("发现不匹配的 managed stanza 标记，拒绝自动修改")
+			}
+			updated.Write(data[copied:start])
+			copied = int(node.Raw.Offset + node.Raw.Length)
+			if end := bytes.IndexByte(data[copied:], '\n'); end >= 0 {
+				copied += end + 1
+			} else {
+				copied = len(data)
+			}
+			expectedEnd = ""
+		}
+	}
+	if err := parser.Error(); err != nil {
+		return nil, false, err
+	}
+	if expectedEnd != "" {
+		return nil, false, fmt.Errorf("发现不完整的 managed stanza，拒绝自动修改")
+	}
+	if copied == 0 {
+		return data, false, nil
+	}
+	updated.Write(data[copied:])
+	return updated.Bytes(), true, nil
 }
 
 func cleanHomes(values []string) []string {
@@ -412,21 +468,6 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		if _, err := os.Stat(path); err == nil {
-			swap := path + ".codex-usage-swap"
-			_ = os.Remove(swap)
-			if err := os.Rename(path, swap); err != nil {
-				return err
-			}
-			if err := os.Rename(tmpName, path); err != nil {
-				_ = os.Rename(swap, path)
-				return err
-			}
-			_ = os.Remove(swap)
-			return nil
-		}
-	}
 	return os.Rename(tmpName, path)
 }
 
@@ -435,7 +476,9 @@ func atomicWriteWithRollback(path string, original, updated []byte, mode os.File
 		return fmt.Errorf("原子写入 %s: %w", path, err)
 	}
 	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, updated) {
-		_ = atomicWrite(path, original, mode)
+		if rollbackErr := atomicWrite(path, original, mode); rollbackErr != nil {
+			return fmt.Errorf("写入后校验失败且无法回滚: %w", errors.Join(err, rollbackErr))
+		}
 		if err != nil {
 			return fmt.Errorf("写入后读取校验失败并已回滚: %w", err)
 		}
