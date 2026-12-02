@@ -331,3 +331,38 @@ test("preview serves assets only at their published paths", async ({ request }) 
   expect((await request.get(new URL("missing.js", baseURL).href)).status()).toBe(404);
   expect((await request.get(new URL("styles.css", baseURL).href)).status()).toBe(200);
 });
+
+test("hourly selection follows the half-hour cost boundaries and ordinary days keep 24 hours", async ({ browser }) => {
+  const context = await browser.newContext({ timezoneId: "Australia/Lord_Howe" });
+  try {
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date("2026-11-01T00:00:00Z"));
+    await page.goto(`${baseURL}?lang=en&scenario=promo`, { waitUntil: "networkidle" });
+    await page.locator("#usageTrendPanel").getByRole("tab", { name: "Hourly" }).click();
+    await page.evaluate(() => {
+      window.costWindows = [];
+      const original = window.fetch;
+      window.fetch = (...args) => {
+        const url = new URL(args[0], location.href);
+        if (url.pathname.endsWith("/cost-estimate")) window.costWindows.push([url.searchParams.get("since"), url.searchParams.get("until")]);
+        return original(...args);
+      };
+    });
+    for (const [date, count, start, end] of [
+      ["2026-10-04", 24, "2026-10-03T15:30:00.000Z", "2026-10-03T16:00:00.000Z"],
+      ["2026-04-05", 25, "2026-04-04T15:00:00.000Z", "2026-04-04T15:30:00.000Z"]
+    ]) {
+      await page.locator("#hourlyDatePicker").fill(date);
+      await expect(page.locator("#hourlyCaption")).toContainText(`${count} completed intervals`);
+      await expect(page.locator("[data-hour-point]")).toHaveCount(count);
+      await page.locator('[data-hour-point="2"]').click();
+      await expect(page.locator("#hourlyWindowLabel")).toContainText("GMT+");
+      await expect.poll(() => page.evaluate(() => window.costWindows)).toContainEqual([start, end]);
+    }
+    await page.locator("#hourlyDatePicker").fill("2026-04-06");
+    await expect(page.locator("#hourlyCaption")).toContainText("24 complete hours");
+    await expect(page.locator("[data-hour-point]")).toHaveCount(24);
+  } finally {
+    await context.close();
+  }
+});

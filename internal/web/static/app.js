@@ -207,6 +207,10 @@ function formatClock(value) {
 }
 
 function formatHourWindow(start, end) {
+  if (state.hourlyWindow?.boundaries) {
+    const format = (value) => i18n.formatDateTime(value, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: measurementTimezone, timeZoneName: "shortOffset" });
+    return `${format(start)}–${format(end)}`;
+  }
   const dateTime = (value) => `${i18n.formatDate(value, { month: "short", day: "numeric", timeZone: measurementTimezone })} ${formatClock(value)}`;
   return `${dateTime(start)}–${measuredDateKey(start) === measuredDateKey(end) ? formatClock(end) : dateTime(end)}`;
 }
@@ -214,9 +218,10 @@ function formatHourWindow(start, end) {
 function fillCompleteHours(rawPoints, windows) {
   const byHour = new Map((rawPoints || []).map((point) => [new Date(point.time).getTime(), point]));
   return Array.from({ length: windows.completeHours }, (_, index) => {
-    const start = new Date(windows.chartStart.getTime() + index * 60 * 60_000);
+    const start = windows.boundaries?.[index] || new Date(windows.chartStart.getTime() + index * 60 * 60_000);
+    const end = windows.boundaries?.[index + 1] || new Date(start.getTime() + 60 * 60_000);
     const existing = byHour.get(start.getTime());
-    return { date: start.toISOString(), start, usage: existing?.usage || emptyUsage(), modes: existing?.modes };
+    return { date: start.toISOString(), start, end, usage: existing?.usage || emptyUsage(), modes: existing?.modes };
   });
 }
 
@@ -726,7 +731,12 @@ async function loadHourlyUsage({ preserve = false } = {}) {
       date: windows.date, bucket: "hour", complete_hours: 1
     }));
     if (serial !== state.requestSerial.hourly) return;
-    if (series.window) { windows = { date:series.window.date,chartStart:new Date(series.window.start),chartEnd:new Date(series.window.end),completeHours:series.window.complete_hours }; }
+    if (series.window) {
+      windows = {
+        date: series.window.date, chartStart: new Date(series.window.start), chartEnd: new Date(series.window.end),
+        completeHours: series.window.complete_hours, boundaries: series.window.boundaries?.map((instant) => new Date(instant))
+      };
+    }
     state.hourlyWindow = windows;
     syncHourlyNavigator(windows);
     state.hourlyPoints = fillCompleteHours(series.points || [], windows);
@@ -760,7 +770,7 @@ function syncHourlyNavigator(windows) {
   $("#nextHourDay").disabled = windows.date >= todayKey();
   $("#currentHourDay").disabled = windows.date === todayKey();
   const displayDate = i18n.formatDate(dateFromKey(windows.date), { year: "numeric", month: "long", day: "numeric" });
-  $("#hourlyCaption").textContent = t("hourly.completeHours", { date: displayDate, count: windows.completeHours });
+  $("#hourlyCaption").textContent = t(windows.boundaries ? "hourly.completeIntervals" : "hourly.completeHours", { date: displayDate, count: windows.completeHours });
   $("#hourlyPoints").setAttribute("aria-label", t("hourly.rulerAria", { date: displayDate }));
 }
 
@@ -810,7 +820,7 @@ function renderHourlySelection(point) {
   const usage = point.usage || emptyUsage();
   const total = usageTotal(usage);
   $("#hourlyModes").innerHTML = modeDetail(point);
-  $("#hourlyWindowLabel").textContent = formatHourWindow(point.start, new Date(point.start.getTime() + 60 * 60_000));
+  $("#hourlyWindowLabel").textContent = formatHourWindow(point.start, point.end);
   totalNode.textContent = formatToken(total);
   totalNode.title = `${fullToken(total)} Total Token`;
   totalNode.classList.remove("loading");
@@ -884,11 +894,10 @@ function scheduleHourlyContext(point, { immediate = false } = {}) {
     return;
   }
   const load = async () => {
-    const end = new Date(point.start.getTime() + 60 * 60_000);
     try {
       const report = await api(apiURL("/api/v1/cost-estimate", {
         since: point.start.toISOString(),
-        until: end.toISOString()
+        until: point.end.toISOString()
       }));
       if (serial !== state.requestSerial.hourlyContext || state.hourlyPointDate !== point.date) return;
       renderHourlyContext(report, point);
@@ -941,7 +950,7 @@ function renderHourlyLine(points) {
   const availableDates = new Set(points.map((point) => point.date));
   if (!state.hourlyPointDate || !availableDates.has(state.hourlyPointDate)) state.hourlyPointDate = points.at(-1).date;
   pointLayer.innerHTML = coordinates.map(({ point, index, total, x, y }) => {
-    const windowLabel = formatHourWindow(point.start, new Date(point.start.getTime() + 60 * 60_000));
+    const windowLabel = formatHourWindow(point.start, point.end);
     const selected = point.date === state.hourlyPointDate;
     return `<button class="hour-point pressable ${selected ? "selected" : ""} ${total ? "" : "zero"}" type="button" data-hour-point="${index}" style="left:${(x / 10).toFixed(3)}%;top:${y.toFixed(2)}px" aria-pressed="${selected}" tabindex="${selected ? "0" : "-1"}" aria-label="${escapeHTML(`${t("hourly.barAria", { time: windowLabel, tokens: fullToken(total) })} / ${modeText(point)}`)}" title="${escapeHTML(`${t("hourly.barAria", { time: windowLabel, tokens: fullToken(total) })} / ${modeText(point)}`)}"></button>`;
   }).join("");

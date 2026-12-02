@@ -1138,7 +1138,7 @@ func (s *Store) Timeseries(ctx context.Context, filter model.Filter, bucket stri
 			if err != nil {
 				return nil, err
 			}
-			parsed = time.Unix(unix, 0).UTC()
+			parsed = displayHourStart(time.Unix(unix, 0).In(s.Location())).UTC()
 			key = parsed.In(s.Location()).Format("2006-01-02T15")
 		} else {
 			parsed, err = time.Parse("2006-01-02", key)

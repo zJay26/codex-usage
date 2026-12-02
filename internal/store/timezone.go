@@ -22,6 +22,22 @@ func hourStart(t time.Time) time.Time {
 	return t.Add(-time.Duration(t.Minute())*time.Minute - time.Duration(t.Second())*time.Second - time.Duration(t.Nanosecond()))
 }
 
+// On a half-hour clock change, the first partial hour after the change
+// has a stored hour_start that falls in the previous offset. The two
+// offsets produce distinct grouping keys, so only that point needs to move.
+func displayHourStart(key time.Time) time.Time {
+	_, change := key.ZoneBounds()
+	if !change.After(key) || !change.Before(key.Add(time.Hour)) {
+		return key
+	}
+	_, before := key.Zone()
+	_, after := change.Zone()
+	if (after-before == 1800 || before-after == 1800) && hourStart(change).Equal(key) {
+		return change
+	}
+	return key
+}
+
 func (s *Store) initTimezone(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
