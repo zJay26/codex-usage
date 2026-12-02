@@ -371,21 +371,40 @@
     return points;
   }
 
-  function hourlyPoints(url) {
+  function transitionBoundaries(url) {
+    const day = url.searchParams.get("date");
+    if (!day) return null;
+    const start = rangeDate(day);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    if (Math.abs((end - start) - 24 * 3_600_000) !== 1_800_000) return null;
+    const limit = url.searchParams.get("complete_hours") === "1" ? Math.min(+end, +now) : +end;
+    const bounds = [start];
+    let offset = start.getTimezoneOffset();
+    for (let instant = +start + 1_800_000; instant <= limit; instant += 1_800_000) {
+      const date = new Date(instant);
+      if (date.getMinutes() === 0 || date.getTimezoneOffset() !== offset) bounds.push(date);
+      offset = date.getTimezoneOffset();
+    }
+    return bounds;
+  }
+
+  function hourlyPoints(url, bounds) {
     const currentHour = new Date(now);
     currentHour.setMinutes(0, 0, 0);
     let { start, end } = requestedBounds(url, new Date(currentHour.getTime() - 24 * 60 * 60_000), currentHour);
-    if(url.searchParams.get("complete_hours")==="1" && end>currentHour) end=currentHour;
+    if (!bounds && url.searchParams.get("complete_hours") === "1" && end > currentHour) end = currentHour;
     const points = [];
-    let index = 0;
-    if (promo) {
-      for (let date = new Date(start); date < end && index < 168; date = new Date(date.getTime() + 60 * 60_000), index++) {
-        const { usage, fast_share } = promoUsage(date, new Date(date.getTime() + 60 * 60_000), filterScale(url));
+    const count = bounds ? bounds.length - 1 : Math.min(168, Math.ceil((end - start) / 3_600_000));
+    for (let index = 0; index < count; index++) {
+      const date = bounds?.[index] || new Date(+start + index * 3_600_000);
+      const stop = bounds?.[index + 1] || new Date(+date + 3_600_000);
+      if (stop <= start || date >= end) continue;
+      if (promo) {
+        const { usage, fast_share } = promoUsage(date, stop, filterScale(url));
         points.push({ date: hourKey(date), time: date.toISOString(), usage, fast_share });
+        continue;
       }
-      return points;
-    }
-    for (let date = new Date(start); date < end && index < 168; date = new Date(date.getTime() + 60 * 60_000), index++) {
       const seed = Math.floor(date.getTime() / 3_600_000);
       const total = seed % 13 === 4 ? 0 : Math.round((38_000 + (Math.sin(seed * .61) + 1.2) * 29_000 + (seed % 17) * 900) * filterScale(url));
       const input = Math.round(total * .81);
@@ -533,7 +552,7 @@
   }
 
   const promoUpdate = promo && params.get("update") === "available";
-  const demoUpdates = promo ? { current_version: "2.8.1", latest_version: promoUpdate ? "2.9.0" : "2.8.1", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/codex-usage", default_download_dir: "~/Downloads/codex-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "2.8.1-demo", latest_version: "2.8.1", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", custom_download_dir: "", can_open_download_dir: false };
+  const demoUpdates = promo ? { current_version: "2.8.2", latest_version: promoUpdate ? "2.9.0" : "2.8.2", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/codex-usage", default_download_dir: "~/Downloads/codex-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "2.8.2-demo", latest_version: "2.8.2", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", custom_download_dir: "", can_open_download_dir: false };
   async function syntheticFetch(input, init = {}) {
     const raw = typeof input === "string" ? input : input.url;
     const url = new URL(raw, root.location.href);
@@ -550,7 +569,7 @@
       return jsonResponse(demoUpdates);
     }
     if (endpoint === "/api/v1/status") return jsonResponse({
-      version: "2.8.1-demo", scanning: false,
+      version: "2.8.2-demo", scanning: false,
       status: {
         machine: promo ? { id: "workstation", label: "Workstation · Windows 11", hostname: "workstation", os: "windows", arch: "amd64" } : { id: "synthetic-machine", label: "Synthetic Windows · demo", hostname: "synthetic-host", os: "windows", arch: "amd64" },
         last_scan: now.toISOString(), accounting_mode: "jsonl_only", otel_active: false,
@@ -562,8 +581,15 @@
     if (endpoint === "/api/v1/cost-estimate") return jsonResponse(withModes(costEstimate(url),url));
     if (endpoint === "/api/v1/timeseries") {
       const bucket = url.searchParams.get("bucket") === "hour" ? "hour" : "day";
-      const points = bucket === "hour" ? hourlyPoints(url) : dailyPoints(url).map((point) => ({ time: point.time, date: point.date, usage: point.usage }));
-      const window = bucket === "hour" && url.searchParams.get("date") ? (()=>{const start=rangeDate(url.searchParams.get("date"));const end=new Date(start.getTime()+points.length*3600000);return {date:dateKey(start),start:start.toISOString(),end:end.toISOString(),complete_hours:points.length};})() : null;
+      const boundaries = bucket === "hour" ? transitionBoundaries(url) : null;
+      const points = bucket === "hour" ? hourlyPoints(url, boundaries) : dailyPoints(url).map((point) => ({ time: point.time, date: point.date, usage: point.usage }));
+      let window = null;
+      if (bucket === "hour" && url.searchParams.get("date")) {
+        const start = rangeDate(url.searchParams.get("date"));
+        const end = boundaries?.at(-1) || new Date(+start + points.length * 3_600_000);
+        window = { date: dateKey(start), start, end, complete_hours: boundaries ? boundaries.length - 1 : points.length };
+        if (boundaries) window.boundaries = boundaries;
+      }
       return jsonResponse(withModes({ bucket, points, window },url));
     }
     if (endpoint === "/api/v1/breakdown") return jsonResponse(withModes(breakdown(url),url));
