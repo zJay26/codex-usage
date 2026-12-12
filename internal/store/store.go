@@ -1039,7 +1039,7 @@ func (s *Store) Warnings(ctx context.Context, limit int) ([]model.Warning, error
 // or malformed-record warnings that may still describe an accounting gap.
 func (s *Store) ClearResolvedFileWarnings(ctx context.Context, path string) error {
 	_, err := s.writer().ExecContext(ctx, `DELETE FROM warnings
-		WHERE path=? AND kind IN ('rollout_rewritten','rollout_truncated')`, path)
+		WHERE path=? AND kind IN ('rollout_rewritten','rollout_truncated','rollout_zstd')`, path)
 	return err
 }
 

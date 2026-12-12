@@ -2,6 +2,7 @@
 
 `codex-usage` directly depends on:
 
+- `github.com/klauspost/compress/zstd` — BSD-3-Clause
 - `modernc.org/sqlite` — BSD-3-Clause
 - `github.com/pelletier/go-toml/v2` — MIT
 

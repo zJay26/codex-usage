@@ -38,6 +38,7 @@ type Scanner struct {
 	Now               func() time.Time
 	mu                sync.Mutex
 	busy              atomic.Bool
+	archiveOwners     map[string]archiveOwner
 	turnBaselines     map[string]bool // private to one file transaction
 }
 
@@ -80,6 +81,7 @@ func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (ScanR
 		s.Now = time.Now
 	}
 	if rebuild {
+		s.archiveOwners = nil
 		if err := s.Store.ResetHistorical(ctx); err != nil {
 			return ScanResult{}, err
 		}
@@ -110,6 +112,8 @@ func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (ScanR
 func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, error) {
 	result := ScanResult{Homes: len(homes)}
 	seenSessionHome := map[string]string{}
+	owners := make(map[string]archiveOwner)
+	owner := archiveOwnerLookup(ctx, s.archiveOwners, owners)
 	for _, rawHome := range homes {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -120,7 +124,7 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, err
 			_ = s.Store.AddWarning(ctx, "home_path", rawHome, err.Error())
 			continue
 		}
-		discovery := DiscoverHome(ctx, home)
+		discovery := discoverHome(ctx, home, owner)
 		if discovery.StateDB != "" {
 			result.StateDatabases = append(result.StateDatabases, discovery.StateDB)
 		}
@@ -159,7 +163,7 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, err
 				}
 				continue
 			}
-			if !strings.EqualFold(filepath.Ext(path), ".jsonl") {
+			if !isRollout(path) {
 				continue
 			}
 			files++
@@ -176,6 +180,13 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, err
 					return result, err
 				}
 				result.Warnings++
+				if errors.Is(err, errRolloutZstd) {
+					// 文件事务已回滚。正在写入或损坏的归档不能阻塞其他会话。
+					if warnErr := s.Store.AddWarning(ctx, "rollout_zstd", path, err.Error()); warnErr != nil {
+						return result, warnErr
+					}
+					continue
+				}
 				_ = s.Store.AddWarning(ctx, "rollout_scan", path, err.Error())
 				return result, err
 			}
@@ -185,6 +196,7 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, err
 			return result, err
 		}
 	}
+	s.archiveOwners = owners
 	return result, nil
 }
 
@@ -222,7 +234,8 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 			return result, err
 		}
 		pendingForkReplay := cursor.ForkedFromID != "" && cursor.ReplayOffset == 0 && cursor.Offset == 0
-		if cursor.Offset >= info.Size() && cursor.Size == info.Size() &&
+		compressed := compressedRollout(path)
+		if (compressed || cursor.Offset >= info.Size()) && cursor.Size == info.Size() &&
 			!pendingForkReplay &&
 			cursor.ModifiedNanos == info.ModTime().UnixNano() {
 			if err := s.backfillJSONLModes(ctx, home, path, cursor); err != nil {
@@ -234,7 +247,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 			return result, nil
 		}
 		switch {
-		case cursor.Offset > info.Size() || cursor.Size > info.Size():
+		case (!compressed && cursor.Offset > info.Size()) || cursor.Size > info.Size():
 			return result, &RebuildRequiredError{Kind: "rollout_truncated", Path: path,
 				Detail: fmt.Sprintf("文件从 %d 缩短到 %d", cursor.Size, info.Size())}
 		case cursor.Size == info.Size() && cursor.ModifiedNanos != 0 && cursor.ModifiedNanos != info.ModTime().UnixNano():
@@ -330,15 +343,12 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 			return result, err
 		}
 	}
-	file, err := os.Open(path)
+	file, err := openRollout(ctx, path, info.Size(), cursor.Offset)
 	if err != nil {
 		return result, err
 	}
 	defer file.Close()
-	if _, err := file.Seek(cursor.Offset, io.SeekStart); err != nil {
-		return result, err
-	}
-	reader := bufio.NewReaderSize(io.LimitReader(file, info.Size()-cursor.Offset), 64<<10)
+	reader := bufio.NewReaderSize(file, 64<<10)
 	committedOffset := cursor.Offset
 	for {
 		if err := ctx.Err(); err != nil {
@@ -838,12 +848,12 @@ type rolloutInspection struct {
 // baseline and the first last_token_usage remains child usage.
 func (s *Scanner) inspectRollout(ctx context.Context, path string, size int64) (rolloutInspection, error) {
 	var out rolloutInspection
-	file, err := os.Open(path)
+	file, err := openRollout(ctx, path, size, 0)
 	if err != nil {
 		return out, err
 	}
 	defer file.Close()
-	reader := bufio.NewReaderSize(io.LimitReader(file, size), 64<<10)
+	reader := bufio.NewReaderSize(file, 64<<10)
 	var offset, contextOffset int64
 	var contextTurn string
 	for {
@@ -1038,6 +1048,10 @@ func minInt64(left, right int64) int64 {
 }
 
 func DiscoverHome(ctx context.Context, home string) HomeDiscovery {
+	return discoverHome(ctx, home, func(path string) string { return rolloutOwner(ctx, path) })
+}
+
+func discoverHome(ctx context.Context, home string, owner func(string) string) HomeDiscovery {
 	out := HomeDiscovery{Home: home}
 	if canonical, err := canonicalPath(home); err == nil {
 		home = canonical
@@ -1059,7 +1073,7 @@ func DiscoverHome(ctx context.Context, home string) HomeDiscovery {
 				if session.RolloutPath == "" {
 					continue
 				}
-				resolved := resolveStateRollout(ctx, home, session, byName)
+				resolved := resolveStateRollout(home, session, byName, owner)
 				if resolved == "" {
 					missing++
 					continue
@@ -1101,10 +1115,10 @@ func DiscoverHome(ctx context.Context, home string) HomeDiscovery {
 // rolloutName accepts state paths from another OS after a home is copied.
 func rolloutName(path string) string {
 	parts := strings.Split(strings.ReplaceAll(path, `\`, "/"), "/")
-	return strings.ToLower(parts[len(parts)-1])
+	return strings.TrimSuffix(strings.ToLower(parts[len(parts)-1]), ".zst")
 }
 
-func resolveStateRollout(ctx context.Context, home string, session model.SessionInfo, byName map[string][]string) string {
+func resolveStateRollout(home string, session model.SessionInfo, byName map[string][]string, owner func(string) string) string {
 	path := stripExtendedPath(session.RolloutPath)
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(home, path)
@@ -1121,7 +1135,7 @@ func resolveStateRollout(ctx context.Context, home string, session model.Session
 	}
 	var matched string
 	for _, candidate := range byName[rolloutName(session.RolloutPath)] {
-		if rolloutOwner(ctx, candidate) != session.SessionID {
+		if owner(candidate) != session.SessionID {
 			continue
 		}
 		if matched != "" && !samePath(matched, candidate) {
@@ -1135,7 +1149,7 @@ func resolveStateRollout(ctx context.Context, home string, session model.Session
 // Read a bounded prefix, never a full transcript or a copied parent metadata
 // record later in a fork. Incomplete or unverified headers remain unresolved.
 func rolloutOwner(ctx context.Context, path string) string {
-	file, err := os.Open(path)
+	file, err := openRollout(ctx, path, math.MaxInt64, 0)
 	if err != nil {
 		return ""
 	}
@@ -1177,7 +1191,7 @@ func walkRollouts(home string) []string {
 			if entry.IsDir() {
 				return nil
 			}
-			if strings.EqualFold(filepath.Ext(entry.Name()), ".jsonl") {
+			if isRollout(entry.Name()) {
 				if canonical, canonicalErr := canonicalPath(path); canonicalErr == nil {
 					out = append(out, canonical)
 				}

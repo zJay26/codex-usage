@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 
 	"github.com/zJay26/codex-usage/internal/model"
 	"github.com/zJay26/codex-usage/internal/store"
@@ -17,7 +16,7 @@ func (s *Scanner) backfillRelationship(ctx context.Context, path string, cursor 
 	if err != nil || checked || cursor.SessionID == "" || cursor.Offset <= 0 {
 		return err
 	}
-	f, err := os.Open(path)
+	f, err := openRollout(ctx, path, cursor.Size, 0)
 	if err != nil {
 		return err
 	}
