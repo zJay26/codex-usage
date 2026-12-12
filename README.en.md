@@ -98,6 +98,7 @@ One binary runs on Windows, Linux / WSL, or macOS, with no database service or c
 | Capability | What you get |
 |---|---|
 | Totals and costs at a glance | Total tokens, Input / Cached / Cache Write / Output / Reasoning composition, API-equivalent costs, and pricing coverage |
+| Cache hit rate | The overview, selected hour and daily detail show cached input tokens divided by all input tokens in that selection. With no input, the rate is shown as “—”. |
 | Custom time ranges | Today, 7 days, 30 days, all time, or any minute-precision interval; query across dates and see the unabridged total |
 | Service modes | Filter regular, Fast and Ultrafast separately to compare raw tokens and weighted cost |
 | Daily and hourly drill-down | Trends, calendars, zero-usage days, hourly distribution, and model composition in one accounting timezone, including repeated DST hours |

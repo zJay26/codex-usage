@@ -477,6 +477,7 @@ test("navigation, month drill-down, filter chips, pricing, and scan feedback wor
   await expect(page.locator("#dailyDateLabel")).toContainText("4月17日");
   await expect(page.locator(`[data-calendar-date="${directDate}"]`)).toHaveClass(/selected/);
   await expect(page.locator("#selectedDateTitle")).toContainText("4月17日");
+  await expect(page.locator("#dayCacheHitRate")).toHaveText("—");
 
   await page.getByRole("tab", { name: "明细" }).click();
   await expect(page.getByRole("heading", { name: "明细与归属" })).toBeVisible();
@@ -631,6 +632,10 @@ test("mobile, tablet, themes, and reduced motion avoid page overflow", async ({ 
   await page.locator("#usageTrendPanel").getByRole("tab", { name: "每小时" }).click();
   await page.locator("#hourlyDatePicker").fill(hourlyFixtureDay);
   await expect(page.locator("#hourlyPoints .hour-point")).toHaveCount(24);
+  await expect(page.locator("#hourlyLedger")).toContainText("缓存命中率");
+  expect(await page.locator("#hourlyLedger small, #hourlyLedger strong").evaluateAll(
+    nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)
+  )).toBe(true);
   await expect.poll(() => page.locator(".hourly-chart-scroll").evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
   await page.getByRole("tab", { name: "明细" }).click();
   await expect(page.getByRole("heading", { name: "Session 明细" })).toBeVisible();
@@ -686,6 +691,8 @@ test("localization catalogs, precedence, persistence, dates, numbers, and ARIA s
   await expect(page.getByRole("heading", { name: "Per-machine usage overview" })).toBeVisible();
   await expect(page.locator("#machinePill")).toHaveAttribute("aria-label", /Current machine:/);
   await expect(page.locator("#overviewSubtitle")).toHaveText("Past 7 local calendar days");
+  await expect(page.locator("#overviewTokenBreakdown")).toContainText("Cache hit rate");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveAttribute("title", /Cached input ÷ total input/);
   await expect(page.locator("#overviewTotal")).toContainText(/\d/);
   await expect(page.locator("#exportButton")).toHaveAttribute("aria-controls", "exportDialog");
   await expect(page.locator("#pricingButton")).toHaveAttribute("aria-controls", "pricingDialog");
@@ -704,7 +711,10 @@ test("localization catalogs, precedence, persistence, dates, numbers, and ARIA s
 
   await page.locator(".primary-nav").getByRole("tab", { name: "Daily" }).click();
   await expect(page.locator("#monthLabel")).toContainText(/[A-Za-z]/);
+  await expect(page.locator("#dayLedger")).toContainText("Cache hit rate");
   await page.locator("#localeButton").click();
+  await expect(page.locator("#dayLedger")).toContainText("缓存命中率");
+  await expect(page.locator("#dayCacheHitRate")).toHaveAttribute("title", /缓存读取量 ÷ 输入总量/);
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
   await expect(page.getByRole("heading", { name: "每日用量" })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("codex-usage-locale"))).toBe("zh-CN");
@@ -718,6 +728,8 @@ test("Fast tokens, mode filters, weighted costs and responsive presentation agre
   await page.setViewportSize({width:1440,height:1100});
   await page.goto(dashboardURL, {waitUntil:"networkidle"});
   await expect(page.locator("#overviewTotal")).toHaveText("160");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveText("16.67%");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveAttribute("title", /20 ÷ 120/);
   await expect(page.locator("#overviewTokenModes")).toHaveText(/100.*Fast 60/);
   await expect(page.locator("#overviewUnknown, .mode-unknown, .mode-cost-details")).toHaveCount(0);
   await expect(page.locator("#overviewCostNote")).toContainText("2026");
@@ -739,13 +751,19 @@ test("Fast tokens, mode filters, weighted costs and responsive presentation agre
   await page.screenshot({path:testInfo.outputPath("fast-details.png"),fullPage:true});
   await page.locator('.primary-nav [data-view="daily"]').click();
   await expect(page.locator("#dayModes")).toContainText("60");
+  await expect(page.locator("#dayCacheHitRate")).toHaveText("11.11%");
   await page.screenshot({path:testInfo.outputPath("fast-calendar.png"),fullPage:true});
   await page.locator('.primary-nav [data-view="overview"]').click();
   await page.locator("#filterButton").click();
   await page.locator("#filterMode").selectOption("regular");
   await page.locator("#applyFilters").click();
   await expect(page.locator("#overviewTotal")).toHaveText("100");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveText("25.00%");
   await expect(page.locator("#overviewTokenModes")).toHaveText(/100.*Fast 0/);
+  await page.locator("#filterButton").click();
+  await page.locator("#filterMode").selectOption("fast");
+  await page.locator("#applyFilters").click();
+  await expect(page.locator("#overviewCacheHitRate")).toHaveText("0.00%");
   expect((await (await page.request.get(`${baseURL}/api/v1/export?mode=fast`)).json()).every(row=>row.service_mode==="fast"&&!row.mode_assumed)).toBeTruthy();
   expect(errors).toEqual([]);
 });
@@ -761,6 +779,9 @@ test("remote browser uses the ledger timezone and keeps hourly usage", async ({ 
     await expect(page.locator("#hourlyPoints .hour-point")).toHaveCount(24);
     await page.locator('[data-hour-point="22"]').click();
     await expect(page.locator("#hourlyTotal")).toHaveText("60");
+    await expect(page.locator("#hourlyCacheHitRate")).toHaveText("25.00%");
+    await page.locator('[data-hour-point="21"]').click();
+    await expect(page.locator("#hourlyCacheHitRate")).toHaveText("—");
     const status = await (await page.request.get(`${baseURL}/api/v1/status`)).json();
     await expect(page.locator("#measurementTimezone")).toContainText(status.status.accounting_timezone);
     const series = await (await page.request.get(`${baseURL}/api/v1/timeseries?date=${await page.locator("#hourlyDatePicker").inputValue()}&bucket=hour&complete_hours=1`)).json();
@@ -801,7 +822,7 @@ test("custom minute range queries real event totals, validates bounds, and uses 
     expect((await (await result).json()).grand_total).toBe(60);
     await expect(page.locator("#overviewTotal")).toHaveText("60");
     await expect(page.locator("#overviewExactTotal")).toHaveText("精确总量：60 Token");
-    await expect(page.locator("#overviewTokenBreakdown")).toContainText("Input48");
+    await expect(page.locator("#overviewTokenBreakdown")).toContainText("输入48");
     await expect(page.locator("#overviewCoverage")).toContainText("已定价 100.0% Token");
     await expect(page.locator("#queryRange")).toBeEnabled();
     const appliedSubtitle = await page.locator("#overviewSubtitle").textContent();
