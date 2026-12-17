@@ -124,6 +124,68 @@ func TestResponseForkOwnershipAndPartialAppend(t *testing.T) {
 	accountingTotal(t, st, 20)
 }
 
+func TestResponseReplayAcrossTurnBoundary(t *testing.T) {
+	for _, incremental := range []bool{false, true} {
+		t.Run(fmt.Sprintf("incremental=%v", incremental), func(t *testing.T) {
+			st, home, path := accountingFixture(t)
+			prefix := accountingMeta + accountingTurn("one") +
+				responseN("scope-test", "one", "a", 40, 40) + accountingToken(40, 40) +
+				responseN("scope-test", "one", "b", 20, 60) + accountingToken(60, 20)
+			tail := accountingTurn("two") + accountingToken(60, 20) +
+				responseN("scope-test", "two", "c", 30, 30) + accountingToken(90, 30)
+			appendAccounting(t, path, prefix+tail)
+			if r := scanResponses(t, st, home); r.EventsInserted != 3 || r.Warnings != 0 {
+				t.Fatal(r)
+			}
+
+			// The restored file starts with both turns already in the ledger.
+			copyPath := filepath.Join(home, "sessions", "restored.jsonl")
+			appendAccounting(t, copyPath, prefix)
+			if incremental {
+				scanResponses(t, st, home)
+			}
+			appendAccounting(t, copyPath, tail)
+			if r := scanResponses(t, st, home); r.EventsInserted != 0 || r.Warnings != 0 {
+				t.Fatal(r)
+			}
+			if ws, err := st.Warnings(context.Background(), 10); err != nil || len(ws) != 0 {
+				t.Fatalf("unexpected warnings: %v, %v", ws, err)
+			}
+			accountingTotal(t, st, 90)
+
+			// Legacy-only turns must still resume from the latest snapshot.
+			appendAccounting(t, copyPath, accountingTurn("three")+accountingToken(100, 10))
+			if r := scanResponses(t, st, home); r.EventsInserted != 1 || r.Warnings != 0 {
+				t.Fatal(r)
+			}
+			accountingTotal(t, st, 100)
+		})
+	}
+}
+
+func TestResponseChangedLegacySnapshotStillWarns(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		total, last int64
+	}{
+		{"different last request", 60, 15},
+		{"advanced total", 120, 60},
+		{"fresh counter with identical numbers", 60, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, home, path := accountingFixture(t)
+			appendAccounting(t, path, accountingMeta+accountingTurn("one")+
+				responseN("scope-test", "one", "a", 60, 60)+accountingToken(60, 60)+
+				accountingTurn("two")+responseN("scope-test", "two", "c", 30, 30)+accountingToken(tc.total, tc.last))
+			scanResponses(t, st, home)
+			if ws, err := st.Warnings(context.Background(), 10); err != nil || len(ws) != 1 || ws[0].Kind != "response_usage_unmatched" {
+				t.Fatalf("missing unmatched warning: %v, %v", ws, err)
+			}
+			accountingTotal(t, st, 90)
+		})
+	}
+}
+
 func TestResponseMissingPrefixAndUnmatchedLegacyAreVisible(t *testing.T) {
 	st, home, path := accountingFixture(t)
 	appendAccounting(t, path, accountingMeta+accountingTurn("one")+responseN("scope-test", "one", "second", 20, 100)+accountingToken(100, 20)+accountingToken(130, 30))

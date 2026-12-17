@@ -631,6 +631,7 @@ func (s *Scanner) processRecord(
 		if err := s.inheritTurnProgress(ctx, cursor); err != nil {
 			return err
 		}
+		cursor.Accounting.LastTokenUsage = info.Last.usage()
 		rawCurrent := info.Total.usage()
 		current := info.Total.withMissingSubsets(cursor.Cumulative)
 		if current.IsZero() {
@@ -673,6 +674,7 @@ func (s *Scanner) processRecord(
 			// A restored/resumed rollout can replay an older prefix. Keep the
 			// session-wide high-water mark and wait until the file catches up.
 			if cursor.Cumulative.MonotonicFrom(current) || current.Total <= cursor.Cumulative.Total {
+				cursor.Accounting.LastTokenUsage = model.TokenUsage{}
 				result.Duplicates++
 				return nil
 			}
@@ -807,6 +809,7 @@ func (s *Scanner) inheritSessionProgress(ctx context.Context, cursor *store.File
 	}
 	if usage.Total >= cursor.Cumulative.Total {
 		cursor.Cumulative = usage
+		cursor.Accounting.LastTokenUsage = model.TokenUsage{}
 		cursor.Segment = segment
 		cursor.InheritedBaseline = true
 	}
