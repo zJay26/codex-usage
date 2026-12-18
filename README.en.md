@@ -12,6 +12,7 @@
 
 [![CI](https://github.com/zJay26/codex-usage/actions/workflows/ci.yml/badge.svg)](https://github.com/zJay26/codex-usage/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zJay26/codex-usage?display_name=tag)](https://github.com/zJay26/codex-usage/releases/latest)
+[![Total downloads](https://img.shields.io/github/downloads/zJay26/codex-usage/total)](https://github.com/zJay26/codex-usage/releases)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/github/license/zJay26/codex-usage)](LICENSE)
 
@@ -29,7 +30,11 @@ Overview → minute-precision time range → hourly drill-down → calendar → 
 
 ## Quick start
 
-**Just two steps: download the program for your computer, then run `install` once.**
+**Portable mode on Windows.** Download the EXE for your PC below and double-click it. The current executable opens the dashboard and scans local logs without installing or adding a startup entry. Keep the console open and press Ctrl+C to stop. Closing the browser leaves the service running. Double-click again to reuse a running instance of this version. If the browser does not launch, open the address printed in the console.
+
+You can also run `.\codex-usage-windows-amd64.exe portable`. The ledger and settings stay in the same per-user directory as the installed app, `%LOCALAPPDATA%\codex-usage` or `CODEX_USAGE_HOME`. Stop the service before replacing the portable EXE. Close older versions that occupy the port.
+
+**For automatic startup at login**, download the program and run `install` once.
 
 It then organizes the Codex history already on your computer and keeps counting in the background. To check your usage later, open [http://127.0.0.1:43189](http://127.0.0.1:43189) in a browser. No database to set up, no account to create, and your data never leaves your computer.
 
@@ -98,13 +103,14 @@ One binary runs on Windows, Linux / WSL, or macOS, with no database service or c
 | Capability | What you get |
 |---|---|
 | Totals and costs at a glance | Total tokens, Input / Cached / Cache Write / Output / Reasoning composition, API-equivalent costs, and pricing coverage |
+| Cache hit rate | The overview, selected hour and daily detail show cached input tokens divided by all input tokens in that selection. With no input, the rate is shown as “—”. |
 | Custom time ranges | Today, 7 days, 30 days, all time, or any minute-precision interval; query across dates and see the unabridged total |
 | Service modes | Filter regular, Fast and Ultrafast separately to compare raw tokens and weighted cost |
 | Daily and hourly drill-down | Trends, calendars, zero-usage days, hourly distribution, and model composition in one accounting timezone, including repeated DST hours |
 | Multiple attribution views | Explore models, sources, projects, Threads, Sessions, and main tasks, Subagents, Guardians, or Memory |
 | Main tasks and subtasks | Collapse explicit parent/child links; compare own and subtree usage while costs remain own-only |
 | Search, filter, and export | Search task titles, Session IDs, projects, models, or sources; combine date, mode, and Agent filters, then export the current scope as JSON / CSV |
-| Configurable model pricing | Published rates for GPT-6.2 Sol, GPT-6.2 Astra and earlier models, with local aliases, custom rates and explicit unpriced usage |
+| Configurable model pricing | Published rates for GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra and earlier models, with local aliases, custom rates and explicit unpriced usage |
 | Comfortable interface | English / Chinese, light / dark themes, font and density settings, reduced motion, and mobile layouts; tokens and costs follow the same filters |
 | Per-machine accounting | View work and home computers, Windows / WSL / Linux / macOS hosts independently and locate each one's consumption |
 | Continuous indexing and checks | Scan history and new records; handle duplicates, fork replays, and compaction requests; preserve statistics and ask before a required rebuild |
@@ -160,7 +166,7 @@ The tool reads the current machine's `CODEX_HOME`. It first discovers canonical 
 
 The scanner reads both `.jsonl` and Zstandard-compressed `.jsonl.zst` files directly, without extracting transcripts or requiring a `zstd` installation. If the state database still points to the original file, the scanner verifies the owner of the matching archive. A decoding failure rolls back the file's pending changes, lets other files proceed, and is retried on the next scan.
 
-Modern logs use `token_usage_record`, deduplicated by thread and `response_id`, with `turn_token_usage` reconciled against the existing turn ledger. Both ordinary responses and compaction requests count. Legacy `token_count` notifications for the same turn only advance the legacy cursor, and embedded copies in compaction history are not added again. Cumulative recovery of missing request details marks timestamp attribution uncertain; unmatched legacy notifications warn that tail usage may be missing.
+Modern logs use `token_usage_record`, deduplicated by thread and `response_id`, with `turn_token_usage` reconciled against the existing turn ledger. Both ordinary responses and compaction requests count. Legacy `token_count` notifications for the same turn only advance the legacy cursor, and embedded copies in compaction history are not added again. Recovering missing request details from cumulative totals leaves their timestamps uncertain. At a turn boundary, the scanner first checks for a counter reset. If the counter continues, unchanged cumulative and last-request usage identify a repeated snapshot. Other unmatched legacy notifications still warn that tail usage may be missing.
 
 Older turns without independent response records retain cumulative differencing. A new turn whose `total_token_usage` equals `last_token_usage` starts a fresh baseline; continuations and repeated snapshots retain the prior baseline. Each event belongs to its timestamp's accounting calendar day, not the session's final update date. Uncertain boundaries remain visible. Old compactions without recorded usage cannot be reconstructed from context length. Request identities, stable event IDs and cursors keep rescans idempotent; large prompt, response, reasoning and tool-output records are skipped without storing their content.
 
@@ -199,14 +205,15 @@ Display settings in the header use a more comfortable type scale by default and 
 
 ### API-equivalent cost
 
-The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification requires evidence for the same turn. Unconfirmed usage is provisionally regular. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
+The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. GPT-6.3 Astra uses the 2× Fast factor and does not support Ultrafast. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification requires evidence for the same turn. Unconfirmed usage is provisionally regular. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
 
 The estimator streams the normalized events that already passed source de-duplication and attribution filtering. It runs at query time, writes no cost data to SQLite, and leaves existing token totals unchanged. Arithmetic uses fixed-point nano-USD. Cached Input and Cache Write are removed from regular Input, and Reasoning is already included in Output, so neither is charged twice.
 
-The bundled Standard short-context text price catalog was updated on **2026-11-19**. All values are USD per million tokens.
+The bundled Standard short-context text price catalog was updated on **2026-12-18**. All values are USD per million tokens.
 
 | Model | Input | Cached | Cache Write | Output |
 |---|---:|---:|---:|---:|
+| [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
 | [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
@@ -222,7 +229,7 @@ The bundled Standard short-context text price catalog was updated on **2026-11-1
 | [GPT-5.3-Codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex) | 1.75 | 0.175 | not published | 14.00 |
 | [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | 1.75 | 0.175 | not published | 14.00 |
 
-Both GPT-6.2 models use the 30-minute cache-write rate. The available counters do not establish the context bracket or cache retention of every request. Estimates use the base rates above and show pricing coverage and reasons for unpriced usage.
+GPT-6.3 Astra and both GPT-6.2 models use the 30-minute cache-write rate. The available counters do not establish the context bracket or cache retention of every request. Estimates use the base rates above and show pricing coverage and reasons for unpriced usage.
 
 Separate `codex-auto-review` usage defaults to zero cost while retaining token counts. This local accounting policy follows the Tibo statement reported by the maintainer; as of 2026-10-07, an explicit official public free-pricing statement has not been verified. It is not a published API price. Existing manual overrides still take precedence; remove that override to restore zero pricing. Only this exact model ID is covered: enabling Auto-review does not make main-model usage free. Historical estimates also use the current policy.
 

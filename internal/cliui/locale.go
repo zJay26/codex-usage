@@ -23,6 +23,7 @@ var messages = map[Locale]map[string]string{
 用法:
   codex-usage [--lang en|zh-CN]       打开本机 Dashboard
   codex-usage open                    打开本机 Dashboard
+  codex-usage portable                免安装前台运行并打开浏览器（Windows 双击）
   codex-usage install                 用户级安装、初始化 JSONL 扫描并启动
   codex-usage summary --since 7d      命令行摘要（支持 --json / --csv）
   codex-usage scan [--rebuild]        增量扫描本机 Codex session
@@ -39,6 +40,10 @@ var messages = map[Locale]map[string]string{
   “电脑”是运行 Codex 客户端和 codex-usage 的主机；不是 shell/tool 实际执行的远程环境。
   不读取 auth.json、prompt、回复、reasoning 或工具输出；不读取真实账单或账号配额，
   仅按本机 Token 与内置 Standard API 价格提供等价成本估算。`,
+		"portable.running":       "Codex Usage 便携模式 · %s\n请保留此窗口。按 Ctrl+C 可停止服务。",
+		"portable.arguments":     "portable 不接受额外参数",
+		"portable.listen":        "无法监听 %s，请先关闭占用该端口的服务（包括旧版 Codex Usage）。%w",
+		"portable.browser":       "请手动打开 %s。浏览器启动失败 %w",
 		"serve.running":          "Codex Usage 正在 %s 运行；按 Ctrl+C 停止。\n",
 		"open.start":             "启动本地服务: %w",
 		"open.notReady":          "本地服务未在 12 秒内就绪；请运行 codex-usage doctor",
@@ -113,6 +118,7 @@ var messages = map[Locale]map[string]string{
 Usage:
   codex-usage [--lang en|zh-CN]       Open the local Dashboard
   codex-usage open                    Open the local Dashboard
+  codex-usage portable                Serve in the foreground and open a browser (Windows double-click)
   codex-usage install                 Install for this user, initialize JSONL scanning, and start
   codex-usage summary --since 7d      Print a CLI summary (supports --json / --csv)
   codex-usage scan [--rebuild]        Incrementally scan local Codex sessions
@@ -129,6 +135,10 @@ Boundary:
   “Machine” means the host running the Codex client and codex-usage, not a remote shell/tool target.
   Codex Usage never reads auth.json, prompts, replies, reasoning, or tool output. It does not read
   bills or account quotas; cost is only a Standard API-equivalent estimate of local token usage.`,
+		"portable.running":       "Codex Usage portable · %s\nKeep this window open. Press Ctrl+C to stop.",
+		"portable.arguments":     "portable takes no arguments",
+		"portable.listen":        "Cannot listen on %s. Close the service on that port, including older Codex Usage versions. %w",
+		"portable.browser":       "Open %s manually. Browser launch failed (%w)",
 		"serve.running":          "Codex Usage is running at %s; press Ctrl+C to stop.\n",
 		"open.start":             "start local service: %w",
 		"open.notReady":          "the local service was not ready within 12 seconds; run codex-usage doctor",

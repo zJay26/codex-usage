@@ -12,6 +12,7 @@
 
 [![CI](https://github.com/zJay26/codex-usage/actions/workflows/ci.yml/badge.svg)](https://github.com/zJay26/codex-usage/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zJay26/codex-usage?display_name=tag)](https://github.com/zJay26/codex-usage/releases/latest)
+[![累计下载量](https://img.shields.io/github/downloads/zJay26/codex-usage/total?label=%E4%B8%8B%E8%BD%BD)](https://github.com/zJay26/codex-usage/releases)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/github/license/zJay26/codex-usage)](LICENSE)
 
@@ -29,7 +30,11 @@ https://github.com/user-attachments/assets/b3e96d2b-8606-4e96-ad98-9f360ffbce44
 
 ## 快速开始
 
-**只有两步：下载适合你电脑的程序，然后运行一次 `install`。**
+**Windows 便携模式**　下载下表对应的 EXE，直接双击即可打开浏览器。程序在当前窗口运行，自动扫描本机日志，无需安装或注册开机启动。请保留服务窗口，按 Ctrl+C 停止。关闭浏览器不会停止统计。再次双击会复用正在运行的同版服务。浏览器没有打开时，可手动访问窗口里的地址。
+
+便携模式也可用 `.\codex-usage-windows-amd64.exe portable` 启动。账本与设置仍保存在当前用户的 `%LOCALAPPDATA%\codex-usage`（或 `CODEX_USAGE_HOME`），与安装版共用。升级便携版时先停止服务，再替换 EXE。若旧版已占用端口，请先退出旧版。
+
+**需要登录后自动统计时**，下载对应程序并运行一次 `install`。
 
 装好后它会自动整理你电脑上已有的 Codex 记录，并在后台持续统计。以后想看用量，用浏览器打开 [http://127.0.0.1:43189](http://127.0.0.1:43189) 即可。不用装数据库，不用注册账号，数据也不会离开你的电脑。
 
@@ -98,13 +103,14 @@ Windows、Linux / WSL、macOS 均可使用，一个程序即可安装，无需�
 | 功能 | 你得到什么 |
 |---|---|
 | 一眼看清总量与费用 | 总 Token、Input / Cached / Cache Write / Output / Reasoning 构成、API 等价成本与定价覆盖率集中展示 |
+| 缓存命中率 | 在概览、选中小时和每日详情查看缓存读取量占全部输入的比例（Cached ÷ Input）。按当前范围汇总后计算，无输入时显示「—」 |
 | 自定义时间查询 | 今天、7 日、30 日、全部历史，或精确到分钟的任意起止范围；跨天查询并显示未经缩写的精确总量 |
 | 运行模式 | 分别筛选常规、Fast 和 Ultrafast，比较各模式的原始 Token 和加权费用 |
 | 每日与小时下钻 | 连续趋势、月历、零用量日、小时分布与模型组成；远程浏览器遵循统一计量时区，正确区分夏令时重复小时 |
 | 多维用量归属 | 按模型、来源、项目、Thread、Session，以及主任务、Subagent、Guardian、Memory 理解消耗 |
 | 主任务与子任务树 | 折叠查看明确父子关系，区分本任务与含子任务用量；费用列仅计本任务 |
 | 搜索、筛选与导出 | 搜索任务标题、Session ID、项目、模型或来源，组合日期 / 模式 / Agent 等筛选，一键导出当前范围的 JSON / CSV |
-| 可配置的模型定价 | 内置 GPT-6.2 Sol、GPT-6.2 Astra 等模型的公开价格，支持本机模型映射、自定义单价和未定价用量提示 |
+| 可配置的模型定价 | 内置 GPT-6.3 Astra、GPT-6.2 Sol、GPT-6.2 Astra 等模型的公开价格，支持本机模型映射、自定义单价和未定价用量提示 |
 | 顺手的界面 | 中英双语、明暗主题、字体与密度设置、减少动态效果、手机适配；统计与费用始终跟随同一筛选范围 |
 | 逐电脑独立统计 | 公司电脑、家用电脑及 Windows / WSL / Linux / macOS 主机分别查看，定位各自的消耗 |
 | 持续更新与数据核对 | 自动整理历史并增量扫描；识别重复、fork 重放和压缩请求，需要重建时保留统计并请求确认 |
@@ -160,7 +166,7 @@ flowchart LR
 
 扫描器直接读取 `.jsonl` 和 Zstandard 压缩的 `.jsonl.zst`，无需安装 `zstd` 或手动解压。状态库仍指向原文件时，扫描器会核对同名压缩日志的会话归属。解压失败时回滚该文件本次写入，其他文件照常统计，下次扫描自动重试。
 
-新格式日志优先读取 `token_usage_record`，按线程与 `response_id` 去重，并用 `turn_token_usage` 核对已入账增量，普通响应和压缩请求均计入。同一 Turn 的旧 `token_count` 通知只更新旧格式游标，不再重复加账；压缩历史中内嵌的同一请求也不会再次计数。缺少独立明细时，累计补足的时间归属会标为不确定；出现无法匹配的旧通知会提示可能缺少尾部用量。
+新格式日志优先读取 `token_usage_record`，按线程与 `response_id` 去重，并用 `turn_token_usage` 核对已入账增量，普通响应和压缩请求均计入。同一 Turn 的旧 `token_count` 通知只更新旧格式游标，不再重复加账；压缩历史中内嵌的同一请求也不会再次计数。缺少独立明细时，累计补足的时间归属会标为不确定。切换 Turn 时，扫描器会先判断计数器是否重置。沿用原计数器时，累计用量和最近一次用量都未变化的通知会被视为重复快照。其他无法匹配的旧通知仍会提示可能缺少尾部用量。
 
 没有独立请求记录的旧 Turn 继续使用累计差分：新 Turn 的 `total_token_usage` 与 `last_token_usage` 相等时重新起算，连续累计或重发旧快照时保留原基线，一次重置不会决定所有后续 Turn。用量归到记录时间戳对应的计量自然日，不会按 Session 最后更新时间归入同一天。无法确定边界时保留不完整提示；未记录实际用量的旧压缩无法凭上下文长度补算。重复扫描通过请求身份、稳定事件 ID 和游标去重，超大的 prompt、回复和工具输出被跳过且不写入数据库。
 
@@ -199,14 +205,15 @@ Dashboard 固定为“概览 / 每日 / 明细”三个一级视图。概览默�
 
 ### 5. API 等价成本
 
-Dashboard 可分别筛选常规、Fast 和 Ultrafast。原始 Token 直接按日志计数。GPT-6.2 Sol 和 Astra 的费用估算使用订阅内含额度倍率，Fast 为 2×，Ultrafast 为 6×。模式取自同一轮的明确记录，未确认部分暂归常规。其他模型的倍率见 [模式及接口说明](docs/fast-mode-accounting.md)。[OpenAI 速度倍率](https://learn.chatgpt.com/docs/pricing)
+Dashboard 可分别筛选常规、Fast 和 Ultrafast。原始 Token 直接按日志计数。GPT-6.3 Astra 的 Fast 按 2× 估算，暂不支持 Ultrafast。GPT-6.2 Sol 和 Astra 的费用估算使用订阅内含额度倍率，Fast 为 2×，Ultrafast 为 6×。模式取自同一轮的明确记录，未确认部分暂归常规。其他模型的倍率见 [模式及接口说明](docs/fast-mode-accounting.md)。[OpenAI 速度倍率](https://learn.chatgpt.com/docs/pricing)
 
 费用在查询时流式读取已经过去重、归属规则筛选后的规范事件，不写入 SQLite，也不会改变原有 Token 统计。计算使用定点 nano-USD：Cached Input 与 Cache Write 从 Input 中扣除，Reasoning 已包含在 Output 中，不会重复收费。
 
-内置 Standard 短上下文文本价格目录更新于 **2026-11-19**，单位为 USD / 1M Token。
+内置 Standard 短上下文文本价格目录更新于 **2026-12-18**，单位为 USD / 1M Token。
 
 | 模型 | Input | Cached | Cache Write | Output |
 |---|---:|---:|---:|---:|
+| [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
 | [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
@@ -222,7 +229,7 @@ Dashboard 可分别筛选常规、Fast 和 Ultrafast。原始 Token 直接按日
 | [GPT-5.3-Codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex) | 1.75 | 0.175 | 未公开 | 14.00 |
 | [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | 1.75 | 0.175 | 未公开 | 14.00 |
 
-GPT-6.2 两款模型的 Cache Write 使用 30 分钟缓存写入价。日志中的合计数不足以判定每次请求的上下文档位和缓存保留时长，估算统一采用上表基价。页面同时给出定价覆盖率和未定价原因。
+GPT-6.3 Astra 和两款 GPT-6.2 模型的 Cache Write 使用 30 分钟缓存写入价。日志中的合计数不足以判定每次请求的上下文档位和缓存保留时长，估算统一采用上表基价。页面同时给出定价覆盖率和未定价原因。
 
 本软件将独立的 `codex-auto-review` 默认按零价估算，Token 仍正常统计。这是根据维护者收到的 Tibo 免费说明采用的本地计价规则；截至 2026-10-07，尚未找到明确的官方公开免费条款，不作为官方 API 报价。已有手动覆写继续优先，删除该项覆写后恢复默认零价。只匹配这一模型标识，不会使开启 Auto-review 的主模型免费；历史估算同样使用当前规则。
 

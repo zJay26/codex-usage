@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,7 @@ func (s *Server) URL() string {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.Version})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.Version, "app": "codex-usage", "pid": os.Getpid()})
 	})
 	mux.HandleFunc("/api/v1/status", s.handleStatus)
 	mux.HandleFunc("/api/v1/updates", s.handleUpdates)

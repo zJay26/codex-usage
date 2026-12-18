@@ -477,6 +477,7 @@ test("navigation, month drill-down, filter chips, pricing, and scan feedback wor
   await expect(page.locator("#dailyDateLabel")).toContainText("4月17日");
   await expect(page.locator(`[data-calendar-date="${directDate}"]`)).toHaveClass(/selected/);
   await expect(page.locator("#selectedDateTitle")).toContainText("4月17日");
+  await expect(page.locator("#dayCacheHitRate")).toHaveText("—");
 
   await page.getByRole("tab", { name: "明细" }).click();
   await expect(page.getByRole("heading", { name: "明细与归属" })).toBeVisible();
@@ -631,6 +632,10 @@ test("mobile, tablet, themes, and reduced motion avoid page overflow", async ({ 
   await page.locator("#usageTrendPanel").getByRole("tab", { name: "每小时" }).click();
   await page.locator("#hourlyDatePicker").fill(hourlyFixtureDay);
   await expect(page.locator("#hourlyPoints .hour-point")).toHaveCount(24);
+  await expect(page.locator("#hourlyLedger")).toContainText("缓存命中率");
+  expect(await page.locator("#hourlyLedger small, #hourlyLedger strong").evaluateAll(
+    nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)
+  )).toBe(true);
   await expect.poll(() => page.locator(".hourly-chart-scroll").evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
   await page.getByRole("tab", { name: "明细" }).click();
   await expect(page.getByRole("heading", { name: "Session 明细" })).toBeVisible();
@@ -686,6 +691,8 @@ test("localization catalogs, precedence, persistence, dates, numbers, and ARIA s
   await expect(page.getByRole("heading", { name: "Per-machine usage overview" })).toBeVisible();
   await expect(page.locator("#machinePill")).toHaveAttribute("aria-label", /Current machine:/);
   await expect(page.locator("#overviewSubtitle")).toHaveText("Past 7 local calendar days");
+  await expect(page.locator("#overviewTokenBreakdown")).toContainText("Cache hit rate");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveAttribute("title", /Cached input ÷ total input/);
   await expect(page.locator("#overviewTotal")).toContainText(/\d/);
   await expect(page.locator("#exportButton")).toHaveAttribute("aria-controls", "exportDialog");
   await expect(page.locator("#pricingButton")).toHaveAttribute("aria-controls", "pricingDialog");
@@ -704,7 +711,10 @@ test("localization catalogs, precedence, persistence, dates, numbers, and ARIA s
 
   await page.locator(".primary-nav").getByRole("tab", { name: "Daily" }).click();
   await expect(page.locator("#monthLabel")).toContainText(/[A-Za-z]/);
+  await expect(page.locator("#dayLedger")).toContainText("Cache hit rate");
   await page.locator("#localeButton").click();
+  await expect(page.locator("#dayLedger")).toContainText("缓存命中率");
+  await expect(page.locator("#dayCacheHitRate")).toHaveAttribute("title", /缓存读取量 ÷ 输入总量/);
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
   await expect(page.getByRole("heading", { name: "每日用量" })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("codex-usage-locale"))).toBe("zh-CN");
@@ -718,6 +728,8 @@ test("Fast tokens, mode filters, weighted costs and responsive presentation agre
   await page.setViewportSize({width:1440,height:1100});
   await page.goto(dashboardURL, {waitUntil:"networkidle"});
   await expect(page.locator("#overviewTotal")).toHaveText("160");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveText("16.67%");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveAttribute("title", /20 ÷ 120/);
   await expect(page.locator("#overviewTokenModes")).toHaveText(/100.*Fast 60/);
   await expect(page.locator("#overviewUnknown, .mode-unknown, .mode-cost-details")).toHaveCount(0);
   await expect(page.locator("#overviewCostNote")).toContainText("2026");
@@ -739,13 +751,19 @@ test("Fast tokens, mode filters, weighted costs and responsive presentation agre
   await page.screenshot({path:testInfo.outputPath("fast-details.png"),fullPage:true});
   await page.locator('.primary-nav [data-view="daily"]').click();
   await expect(page.locator("#dayModes")).toContainText("60");
+  await expect(page.locator("#dayCacheHitRate")).toHaveText("11.11%");
   await page.screenshot({path:testInfo.outputPath("fast-calendar.png"),fullPage:true});
   await page.locator('.primary-nav [data-view="overview"]').click();
   await page.locator("#filterButton").click();
   await page.locator("#filterMode").selectOption("regular");
   await page.locator("#applyFilters").click();
   await expect(page.locator("#overviewTotal")).toHaveText("100");
+  await expect(page.locator("#overviewCacheHitRate")).toHaveText("25.00%");
   await expect(page.locator("#overviewTokenModes")).toHaveText(/100.*Fast 0/);
+  await page.locator("#filterButton").click();
+  await page.locator("#filterMode").selectOption("fast");
+  await page.locator("#applyFilters").click();
+  await expect(page.locator("#overviewCacheHitRate")).toHaveText("0.00%");
   expect((await (await page.request.get(`${baseURL}/api/v1/export?mode=fast`)).json()).every(row=>row.service_mode==="fast"&&!row.mode_assumed)).toBeTruthy();
   expect(errors).toEqual([]);
 });
@@ -761,6 +779,9 @@ test("remote browser uses the ledger timezone and keeps hourly usage", async ({ 
     await expect(page.locator("#hourlyPoints .hour-point")).toHaveCount(24);
     await page.locator('[data-hour-point="22"]').click();
     await expect(page.locator("#hourlyTotal")).toHaveText("60");
+    await expect(page.locator("#hourlyCacheHitRate")).toHaveText("25.00%");
+    await page.locator('[data-hour-point="21"]').click();
+    await expect(page.locator("#hourlyCacheHitRate")).toHaveText("—");
     const status = await (await page.request.get(`${baseURL}/api/v1/status`)).json();
     await expect(page.locator("#measurementTimezone")).toContainText(status.status.accounting_timezone);
     const series = await (await page.request.get(`${baseURL}/api/v1/timeseries?date=${await page.locator("#hourlyDatePicker").inputValue()}&bucket=hour&complete_hours=1`)).json();
@@ -801,7 +822,7 @@ test("custom minute range queries real event totals, validates bounds, and uses 
     expect((await (await result).json()).grand_total).toBe(60);
     await expect(page.locator("#overviewTotal")).toHaveText("60");
     await expect(page.locator("#overviewExactTotal")).toHaveText("精确总量：60 Token");
-    await expect(page.locator("#overviewTokenBreakdown")).toContainText("Input48");
+    await expect(page.locator("#overviewTokenBreakdown")).toContainText("输入48");
     await expect(page.locator("#overviewCoverage")).toContainText("已定价 100.0% Token");
     await expect(page.locator("#queryRange")).toBeEnabled();
     const appliedSubtitle = await page.locator("#overviewSubtitle").textContent();
@@ -872,6 +893,7 @@ test("GPT-6 and Auto-review pricing agree across the catalog, summary, sessions 
   const cases = [
     { model: "codex-auto-review", recorded: "codex-auto-review", display: "Codex Auto-review", rates: ["0.00", "0.00", "0.00", "0.00"], standard: "0.000000000", fast: "0.000000000" },
     { model: "gpt-6.2-sol", recorded: "gpt-6.2-sol", display: "GPT-6.2 Sol", rates: ["2.00", "0.10", "2.50", "10.00"], standard: "0.002670000", fast: "0.005340000" },
+    { model: "gpt-6.3-astra", recorded: "gpt-6.3-astra-2026-12-10", display: "GPT-6.3 Astra", rates: ["8.00", "0.40", "10.00", "40.00"], standard: "0.010680000", fast: "0.021360000" },
     { model: "gpt-6.2-astra", recorded: "gpt-6.2-astra-2026-11-17", display: "GPT-6.2 Astra", rates: ["8.00", "0.40", "10.00", "40.00"], standard: "0.010680000", fast: "0.064080000", tier: "ultrafast" },
     { model: "gpt-6.1-sol", recorded: "gpt-6.1-sol-2026-09-29", display: "GPT-6.1 Sol", rates: ["2.00", "0.10", "2.50", "10.00"], standard: "0.002670000", fast: "0.006675000" },
     { model: "gpt-6-sol", recorded: "gpt-6-sol", display: "GPT-6 Sol", rates: ["2.00", "0.20", "2.50", "10.00"], standard: "0.002690000", fast: "0.006725000" },
@@ -959,25 +981,28 @@ test("GPT-6 and Auto-review pricing agree across the catalog, summary, sessions 
   expect(resetSessions.items[0].estimate.priced_tokens).toBe(1100);
 });
 
-test("discovery warnings explain unavailable sources in both locales", async ({ page }) => {
+test("data quality warnings explain unavailable sources and unmatched usage in both locales", async ({ page }) => {
   await page.route("**/api/v1/status", async (route) => {
     const response = await route.fetch();
     const payload = await response.json();
-    payload.status.warning_count = 2;
+    payload.status.warning_count = 3;
     await route.fulfill({ response, json: payload });
   });
   await page.route("**/api/v1/warnings?*", (route) => route.fulfill({ json: { items: [
     { kind: "state_rollout_missing", detail: "Some JSONL files are unavailable", occurrences: 1 },
-    { kind: "state_schema", detail: "Cannot read state index", occurrences: 1 }
+    { kind: "state_schema", detail: "Cannot read state index", occurrences: 1 },
+    { kind: "response_usage_unmatched", detail: "Unmatched notification", occurrences: 1 }
   ] } }));
-  for (const [locale, missing, schema] of [
-    ["zh-CN", "部分会话源文件不可用，请核对路径或备份", "Codex 状态库无法读取，已改用目录扫描"],
-    ["en", "Some session files are unavailable; check paths or backups", "Codex state index unavailable; scanning directories"]
+  for (const [locale, missing, schema, unmatched] of [
+    ["zh-CN", "部分会话源文件不可用，请核对路径或备份", "Codex 状态库无法读取，已改用目录扫描",
+      "用量通知未匹配到请求，本轮末尾可能缺少明细"],
+    ["en", "Some session files are unavailable; check paths or backups", "Codex state index unavailable; scanning directories",
+      "No matching request for a usage notification. Details may be missing at the end of this turn."]
   ]) {
     await page.goto(`${baseURL}/?lang=${locale}`, { waitUntil: "networkidle" });
     await page.locator("#warningButton").click();
-    await expect(page.locator("#warningList code")).toHaveText([missing, schema]);
-    await expect(page.locator("#warningList .warning-row")).toHaveCount(2);
+    await expect(page.locator("#warningList code")).toHaveText([missing, schema, unmatched]);
+    await expect(page.locator("#warningList .warning-row")).toHaveCount(3);
   }
 });
 

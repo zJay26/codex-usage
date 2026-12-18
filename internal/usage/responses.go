@@ -87,8 +87,12 @@ func (s *Scanner) processResponse(ctx context.Context, env envelope, path, home 
 // Keep the legacy cursor in sync even when detailed records own this turn. A
 // later legacy-only turn may resume the same session-wide cumulative counter.
 func (s *Scanner) observeLegacyResponseTurn(ctx context.Context, info tokenInfo, path string, cursor *store.FileCursor, result *fileScanResult) error {
+	current := info.Total.withMissingSubsets(cursor.Cumulative)
 	last := info.Last.usage()
-	if validTokenUsage(last) && !last.IsZero() {
+	// A restored file may repeat the previous turn's final snapshot before
+	// the new turn's first request. Both turns can already be in the ledger.
+	repeated := current.Equal(cursor.Cumulative) && last.Equal(cursor.Accounting.LastTokenUsage)
+	if !repeated && validTokenUsage(last) && !last.IsZero() {
 		known, err := s.Store.ResponseUsageKnown(ctx, cursor.SessionID, cursor.TurnID, last)
 		if err != nil {
 			return err
@@ -101,7 +105,8 @@ func (s *Scanner) observeLegacyResponseTurn(ctx context.Context, info tokenInfo,
 			}
 		}
 	}
-	cursor.Cumulative = info.Total.withMissingSubsets(cursor.Cumulative)
+	cursor.Cumulative = current
+	cursor.Accounting.LastTokenUsage = last
 	cursor.LastEventID = ""
 	result.Duplicates++
 	return s.Store.PutSessionProgress(ctx, cursor.SessionID, cursor.Segment, cursor.Cumulative, cursor.Accounting)
