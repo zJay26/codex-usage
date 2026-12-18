@@ -4,12 +4,19 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag matching the version on main (vX.Y.Z)"
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   macos:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     name: release macOS (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -29,6 +36,10 @@ jobs:
 
   release:
     needs: macos
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -48,16 +59,27 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: go build -trimpath -o codex-usage ./cmd/codex-usage
+      - name: Verify manual release target
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RELEASE_TAG" == "v$(./codex-usage --version | awk '{print $2}')" ]]
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            echo "::error::Tag $RELEASE_TAG already exists"
+            exit 1
+          fi
       - run: npm test
         env:
           CODEX_USAGE_BIN: ./codex-usage
       - name: Build release binaries
-        run: VERSION="${GITHUB_REF_NAME#v}" bash ./scripts/build.sh
+        run: |
+          VERSION="${RELEASE_TAG#v}" bash ./scripts/build.sh
+          (cd dist && sha256sum --check SHA256SUMS)
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES_FILE="docs/releases/${GITHUB_REF_NAME}.md"
+          NOTES_FILE="docs/releases/${RELEASE_TAG}.md"
           ASSETS=(
             dist/codex-usage-darwin-amd64
             dist/codex-usage-darwin-arm64
@@ -67,12 +89,9 @@ jobs:
             dist/codex-usage-windows-arm64.exe
             dist/SHA256SUMS
           )
+          NOTES=(--generate-notes)
           if [[ -f "$NOTES_FILE" ]]; then
-            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" \
-              --title "codex-usage ${GITHUB_REF_NAME}" \
-              --notes-file "$NOTES_FILE"
-          else
-            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" \
-              --title "codex-usage ${GITHUB_REF_NAME}" \
-              --generate-notes
+            NOTES=(--notes-file "$NOTES_FILE")
           fi
+          gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+            --target "$GITHUB_SHA" --title "codex-usage $RELEASE_TAG" "${NOTES[@]}"
