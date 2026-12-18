@@ -30,7 +30,11 @@ Overview → minute-precision time range → hourly drill-down → calendar → 
 
 ## Quick start
 
-**Just two steps: download the program for your computer, then run `install` once.**
+**Portable mode on Windows.** Download the EXE for your PC below and double-click it. The current executable opens the dashboard and scans local logs without installing or adding a startup entry. Keep the console open and press Ctrl+C to stop. Closing the browser leaves the service running. Double-click again to reuse a running instance of this version. If the browser does not launch, open the address printed in the console.
+
+You can also run `.\codex-usage-windows-amd64.exe portable`. The ledger and settings stay in the same per-user directory as the installed app, `%LOCALAPPDATA%\codex-usage` or `CODEX_USAGE_HOME`. Stop the service before replacing the portable EXE. Close older versions that occupy the port.
+
+**For automatic startup at login**, download the program and run `install` once.
 
 It then organizes the Codex history already on your computer and keeps counting in the background. To check your usage later, open [http://127.0.0.1:43189](http://127.0.0.1:43189) in a browser. No database to set up, no account to create, and your data never leaves your computer.
 
