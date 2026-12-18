@@ -205,6 +205,15 @@ func StartDetached(executable string, args ...string) error {
 	return command.Start()
 }
 
+// OwnConsole distinguishes a fresh console (Explorer double-click) from a
+// terminal shared with a shell. Do not hide or block the user's shell.
+func OwnConsole() bool {
+	var ids [2]uint32
+	list := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleProcessList")
+	count, _, _ := list.Call(uintptr(unsafe.Pointer(&ids[0])), uintptr(len(ids)))
+	return count == 1 && ids[0] == uint32(os.Getpid())
+}
+
 func HideConsole() {
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
 	user32 := syscall.NewLazyDLL("user32.dll")

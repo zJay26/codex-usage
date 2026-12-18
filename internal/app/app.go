@@ -83,10 +83,8 @@ func (c CLI) Run(args []string) int {
 	switch command {
 	case "open":
 		err = c.open(args)
-	case "serve":
-		err = c.serve(args, false)
-	case "daemon":
-		err = c.serve(args, true)
+	case "serve", "daemon", "portable":
+		err = c.serve(context.Background(), command, args, platform.OpenURL)
 	case "install":
 		err = c.install(args)
 	case "_apply-update":
@@ -170,6 +168,10 @@ func openState() (*runtimeState, error) {
 	if err != nil {
 		return nil, err
 	}
+	return openStateAt(paths, cfg)
+}
+
+func openStateAt(paths config.Paths, cfg config.Config) (*runtimeState, error) {
 	homes, err := config.CodexHomes(cfg)
 	if err != nil {
 		return nil, err
@@ -215,28 +217,53 @@ func openState() (*runtimeState, error) {
 	}, nil
 }
 
-func (c CLI) serve(args []string, daemon bool) error {
-	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+func (c CLI) serve(parent context.Context, command string, args []string, openURL func(string) error) error {
+	daemon := command == "daemon"
+	portable := command == "portable"
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(c.Stderr)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if portable && flags.NArg() != 0 {
+		return errors.New(c.tr("portable.arguments"))
+	}
 	if daemon {
 		platform.HideConsole()
 	}
-	state, err := openState()
+	paths, err := config.ResolvePaths()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(paths)
+	if err != nil {
+		return err
+	}
+	// Claim the configured loopback port before opening or migrating the ledger.
+	// A second launch must not touch the first process's database or PID file.
+	endpoint := usageServer.Server{Address: cfg.ListenAddress, Port: cfg.Port}
+	listener, err := endpoint.Listen()
+	if err != nil {
+		if daemon && healthOK(endpoint.URL()) {
+			return nil
+		}
+		if portable {
+			if !sameService(paths.StateDir, endpoint.URL()) {
+				return fmt.Errorf(c.tr("portable.listen"), endpoint.URL(), err)
+			}
+			if err := openURL(endpoint.URL()); err != nil {
+				return fmt.Errorf(c.tr("portable.browser"), endpoint.URL(), err)
+			}
+			return nil
+		}
+		return err
+	}
+	defer listener.Close()
+	state, err := openStateAt(paths, cfg)
 	if err != nil {
 		return err
 	}
 	defer state.store.Close()
-	if daemon && healthOK(state.server.URL()) {
-		return nil
-	}
-	listener, err := state.server.Listen()
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
 	if daemon {
 		if err := config.EnsurePrivateDir(state.paths.StateDir); err != nil {
 			return err
@@ -253,7 +280,7 @@ func (c CLI) serve(args []string, daemon bool) error {
 	}
 	defer removePID()
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.Signal(15))
+	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.Signal(15))
 	var workers sync.WaitGroup
 	defer func() {
 		cancel()
@@ -271,7 +298,13 @@ func (c CLI) serve(args []string, daemon bool) error {
 		}
 	})
 	workers.Go(func() { backgroundScan(ctx, state, time.Duration(state.cfg.ScanIntervalSeconds)*time.Second) })
-	if !daemon {
+	if portable {
+		// The bound listener accepts connections while the browser starts.
+		fmt.Fprintln(c.Stdout, c.tr("portable.running", state.server.URL()))
+		if err := openURL(state.server.URL()); err != nil {
+			fmt.Fprintln(c.Stderr, fmt.Errorf(c.tr("portable.browser"), state.server.URL(), err))
+		}
+	} else if !daemon {
 		fmt.Fprintf(c.Stdout, c.tr("serve.running"), state.server.URL())
 	}
 	return state.server.Serve(ctx, listener)
@@ -395,9 +428,19 @@ func (c CLI) open(args []string) error {
 	return nil
 }
 
+func sameService(stateDir, baseURL string) bool {
+	pid, err := platform.ReadPID(stateDir)
+	return err == nil && checkHealth(baseURL, pid)
+}
+
 func healthOK(baseURL string) bool {
+	return checkHealth(baseURL, 0)
+}
+
+func checkHealth(baseURL string, expectedPID int) bool {
 	client := &http.Client{
-		Timeout: 650 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       650 * time.Millisecond,
 		Transport: &http.Transport{
 			DisableKeepAlives: true,
 			DialContext:       (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext,
@@ -412,12 +455,14 @@ func healthOK(baseURL string) bool {
 		return false
 	}
 	var payload struct {
-		OK bool `json:"ok"`
+		OK  bool   `json:"ok"`
+		App string `json:"app"`
+		PID int    `json:"pid"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&payload); err != nil {
 		return false
 	}
-	return payload.OK
+	return payload.OK && (expectedPID == 0 || (payload.App == "codex-usage" && payload.PID == expectedPID))
 }
 
 func (c CLI) scan(args []string) error {
