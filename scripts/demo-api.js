@@ -23,6 +23,7 @@
   const catalog = [
     { model: "codex-auto-review", display_name: "Codex Auto-review", input_usd_per_million: "0.00", cached_input_usd_per_million: "0.00", cache_write_input_usd_per_million: "0.00", output_usd_per_million: "0.00", source: "" },
     { model: "gpt-6-astra", display_name: "GPT-6 Astra", input_usd_per_million: "10.00", cached_input_usd_per_million: "1.00", cache_write_input_usd_per_million: "12.50", output_usd_per_million: "50.00", source: "#synthetic-pricing" },
+    { model: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", input_usd_per_million: "8.00", cached_input_usd_per_million: "0.40", cache_write_input_usd_per_million: "10.00", output_usd_per_million: "40.00", source: "#synthetic-pricing" },
     { model: "gpt-6.2-astra", display_name: "GPT-6.2 Astra", input_usd_per_million: "8.00", cached_input_usd_per_million: "0.40", cache_write_input_usd_per_million: "10.00", output_usd_per_million: "40.00", source: "#synthetic-pricing" },
     { model: "gpt-6.2-sol", display_name: "GPT-6.2 Sol", input_usd_per_million: "2.00", cached_input_usd_per_million: "0.10", cache_write_input_usd_per_million: "2.50", output_usd_per_million: "10.00", source: "#synthetic-pricing" },
     { model: "gpt-6.1-sol", display_name: "GPT-6.1 Sol", input_usd_per_million: "2.00", cached_input_usd_per_million: "0.10", cache_write_input_usd_per_million: "2.50", output_usd_per_million: "10.00", source: "#synthetic-pricing" },
@@ -197,7 +198,7 @@
     for (const item of roots.slice(0, 8)) threads.push({ key: item.title, share: item.tokens / rootTotal * .8, events: Math.round(item.tokens / 190_000), sessions: 1 + sessions.filter((child) => child.parent === item.session_id).length });
   }
 
-  const fastFactors = { "gpt-6.2-astra": 2, "gpt-6.2-sol": 2, "gpt-6-astra": 2.5, "gpt-6.1-sol": 2.5, "gpt-6-sol": 2.5, "gpt-6-luna": 2.5, "gpt-5.6-sol": 2.5, "gpt-5.6-terra": 2.5, "gpt-5.6-luna": 2.5, "gpt-5.5": 2.5, "gpt-5.4": 2 };
+  const fastFactors = { "gpt-6.3-astra": 2, "gpt-6.2-astra": 2, "gpt-6.2-sol": 2, "gpt-6-astra": 2.5, "gpt-6.1-sol": 2.5, "gpt-6-sol": 2.5, "gpt-6-luna": 2.5, "gpt-5.6-sol": 2.5, "gpt-5.6-terra": 2.5, "gpt-5.6-luna": 2.5, "gpt-5.5": 2.5, "gpt-5.4": 2 };
   const ultraFactors = { "gpt-6.2-astra": 6, "gpt-6.2-sol": 6, "gpt-6-astra": 8, "gpt-6.1-sol": 8 };
 
   function modeUsage(usage, mode, share, model) {
@@ -278,7 +279,7 @@
       for (const point of payload.points) for (const mode of Object.keys(payload.modes)) payload.modes[mode]=addUsage(payload.modes[mode],point.modes[mode]);
       payload.summary = demoEstimate(payload.modes, url.searchParams.get("model"), url.searchParams.get("cost_basis") === "codex_fast_weighted");
       payload.basis = url.searchParams.get("cost_basis") || "current_standard_api_text_token_prices";
-      payload.fast_rules_as_of = "2026-11-19";
+      payload.fast_rules_as_of = "2026-12-18";
     }
     return payload;
   }
@@ -438,7 +439,7 @@
       reasons: unpricedTokens ? [{ kind: "unknown_model", model: "internal-review", tokens: unpricedTokens, detail: "Synthetic model has no public API rate or local override." }] : []
     };
     return {
-      basis: "current_standard_api_text_token_prices", currency: "USD", catalog_as_of: "2026-11-19", bucket: "day", summary: estimate, points,
+      basis: "current_standard_api_text_token_prices", currency: "USD", catalog_as_of: "2026-12-18", bucket: "day", summary: estimate, points,
       models: models.map((item) => {
         const itemUsage = scaledUsage(usage, item.share);
         if (promo) return { key: item.key, usage: itemUsage, fast_share: fastShareOf(points), estimate: {} };
@@ -544,7 +545,7 @@
     return {
       basis: "current_standard_api_text_token_prices",
       currency: "USD",
-      catalog_as_of: "2026-11-19",
+      catalog_as_of: "2026-12-18",
       catalog,
       overrides: pricingOverrides,
       unpriced_models: !diagnostics || pricingOverrides["internal-review"] ? [] : [{ key: "internal-review", usage: scaledUsage(baseUsage, .12), events: 9, sessions: 3 }]

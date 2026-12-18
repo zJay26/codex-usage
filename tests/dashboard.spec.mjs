@@ -872,6 +872,7 @@ test("GPT-6 and Auto-review pricing agree across the catalog, summary, sessions 
   const cases = [
     { model: "codex-auto-review", recorded: "codex-auto-review", display: "Codex Auto-review", rates: ["0.00", "0.00", "0.00", "0.00"], standard: "0.000000000", fast: "0.000000000" },
     { model: "gpt-6.2-sol", recorded: "gpt-6.2-sol", display: "GPT-6.2 Sol", rates: ["2.00", "0.10", "2.50", "10.00"], standard: "0.002670000", fast: "0.005340000" },
+    { model: "gpt-6.3-astra", recorded: "gpt-6.3-astra-2026-12-10", display: "GPT-6.3 Astra", rates: ["8.00", "0.40", "10.00", "40.00"], standard: "0.010680000", fast: "0.021360000" },
     { model: "gpt-6.2-astra", recorded: "gpt-6.2-astra-2026-11-17", display: "GPT-6.2 Astra", rates: ["8.00", "0.40", "10.00", "40.00"], standard: "0.010680000", fast: "0.064080000", tier: "ultrafast" },
     { model: "gpt-6.1-sol", recorded: "gpt-6.1-sol-2026-09-29", display: "GPT-6.1 Sol", rates: ["2.00", "0.10", "2.50", "10.00"], standard: "0.002670000", fast: "0.006675000" },
     { model: "gpt-6-sol", recorded: "gpt-6-sol", display: "GPT-6 Sol", rates: ["2.00", "0.20", "2.50", "10.00"], standard: "0.002690000", fast: "0.006725000" },

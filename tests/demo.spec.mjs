@@ -166,6 +166,7 @@ test("synthetic catalog supports GPT-6 aliases and Fast estimates", async ({ pag
   const card = page.locator('[data-pricing-model="internal-review"]');
   await card.locator("[data-rate-mode]").selectOption("alias");
   for (const item of [
+    { model: "gpt-6.3-astra", display: "GPT-6.3 Astra", rates: ["8.00", "0.40", "10.00", "40.00"], factor: 2 },
     { model: "gpt-6.2-astra", display: "GPT-6.2 Astra", rates: ["8.00", "0.40", "10.00", "40.00"], factor: 2 },
     { model: "gpt-6.2-sol", display: "GPT-6.2 Sol", rates: ["2.00", "0.10", "2.50", "10.00"], factor: 2 },
     { model: "gpt-6.1-sol", display: "GPT-6.1 Sol", rates: ["2.00", "0.10", "2.50", "10.00"] },

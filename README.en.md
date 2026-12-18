@@ -105,7 +105,7 @@ One binary runs on Windows, Linux / WSL, or macOS, with no database service or c
 | Multiple attribution views | Explore models, sources, projects, Threads, Sessions, and main tasks, Subagents, Guardians, or Memory |
 | Main tasks and subtasks | Collapse explicit parent/child links; compare own and subtree usage while costs remain own-only |
 | Search, filter, and export | Search task titles, Session IDs, projects, models, or sources; combine date, mode, and Agent filters, then export the current scope as JSON / CSV |
-| Configurable model pricing | Published rates for GPT-6.2 Sol, GPT-6.2 Astra and earlier models, with local aliases, custom rates and explicit unpriced usage |
+| Configurable model pricing | Published rates for GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra and earlier models, with local aliases, custom rates and explicit unpriced usage |
 | Comfortable interface | English / Chinese, light / dark themes, font and density settings, reduced motion, and mobile layouts; tokens and costs follow the same filters |
 | Per-machine accounting | View work and home computers, Windows / WSL / Linux / macOS hosts independently and locate each one's consumption |
 | Continuous indexing and checks | Scan history and new records; handle duplicates, fork replays, and compaction requests; preserve statistics and ask before a required rebuild |
@@ -198,14 +198,15 @@ Display settings in the header use a more comfortable type scale by default and 
 
 ### API-equivalent cost
 
-The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification requires evidence for the same turn. Unconfirmed usage is provisionally regular. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
+The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. GPT-6.3 Astra uses the 2× Fast factor and does not support Ultrafast. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification requires evidence for the same turn. Unconfirmed usage is provisionally regular. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
 
 The estimator streams the normalized events that already passed source de-duplication and attribution filtering. It runs at query time, writes no cost data to SQLite, and leaves existing token totals unchanged. Arithmetic uses fixed-point nano-USD. Cached Input and Cache Write are removed from regular Input, and Reasoning is already included in Output, so neither is charged twice.
 
-The bundled Standard short-context text price catalog was updated on **2026-11-19**. All values are USD per million tokens.
+The bundled Standard short-context text price catalog was updated on **2026-12-18**. All values are USD per million tokens.
 
 | Model | Input | Cached | Cache Write | Output |
 |---|---:|---:|---:|---:|
+| [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
 | [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
@@ -221,7 +222,7 @@ The bundled Standard short-context text price catalog was updated on **2026-11-1
 | [GPT-5.3-Codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex) | 1.75 | 0.175 | not published | 14.00 |
 | [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | 1.75 | 0.175 | not published | 14.00 |
 
-Both GPT-6.2 models use the 30-minute cache-write rate. The available counters do not establish the context bracket or cache retention of every request. Estimates use the base rates above and show pricing coverage and reasons for unpriced usage.
+GPT-6.3 Astra and both GPT-6.2 models use the 30-minute cache-write rate. The available counters do not establish the context bracket or cache retention of every request. Estimates use the base rates above and show pricing coverage and reasons for unpriced usage.
 
 Separate `codex-auto-review` usage defaults to zero cost while retaining token counts. This local accounting policy follows the Tibo statement reported by the maintainer; as of 2026-10-07, an explicit official public free-pricing statement has not been verified. It is not a published API price. Existing manual overrides still take precedence; remove that override to restore zero pricing. Only this exact model ID is covered: enabling Auto-review does not make main-model usage free. Historical estimates also use the current policy.
 
