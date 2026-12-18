@@ -12,6 +12,7 @@
 
 [![CI](https://github.com/zJay26/codex-usage/actions/workflows/ci.yml/badge.svg)](https://github.com/zJay26/codex-usage/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/zJay26/codex-usage?display_name=tag)](https://github.com/zJay26/codex-usage/releases/latest)
+[![累计下载量](https://img.shields.io/github/downloads/zJay26/codex-usage/total?label=%E4%B8%8B%E8%BD%BD)](https://github.com/zJay26/codex-usage/releases)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/github/license/zJay26/codex-usage)](LICENSE)
 
