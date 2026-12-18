@@ -81,10 +81,12 @@ type FileCursor struct {
 
 // AccountingState records the interpretation of total_token_usage separately
 // from the context turn, which may change before the next token snapshot.
+// LastTokenUsage belongs to the same snapshot as the cursor's cumulative usage.
 type AccountingState struct {
-	LegacyHistory bool   `json:"legacy_history,omitempty"`
-	Scope         string `json:"scope,omitempty"`
-	LastTurnID    string `json:"last_turn_id,omitempty"`
+	LegacyHistory  bool             `json:"legacy_history,omitempty"`
+	Scope          string           `json:"scope,omitempty"`
+	LastTurnID     string           `json:"last_turn_id,omitempty"`
+	LastTokenUsage model.TokenUsage `json:"last_token_usage,omitzero"`
 }
 
 type Status struct {
