@@ -806,6 +806,24 @@ function navigateHourlyDate(value, direction = 0) {
   loadHourlyUsage({ preserve: state.hourlyLoaded });
 }
 
+function tokenMetrics(usage, reasoningLabel = t("usage.reasoning")) {
+  const token = (key, label, value) => ({ key, label, text: formatToken(value), title: fullToken(value) });
+  const input = Number(usage.input);
+  const cached = Number(usage.cached_input);
+  const valid = input > 0 && cached >= 0 && cached <= input;
+  const hitRate = {
+    key: "CacheHitRate",
+    label: t("usage.cacheHitRate"),
+    text: valid ? i18n.formatNumber(cached / input, { style: "percent", minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—",
+    title: valid ? t("usage.cacheHitRatio", { cached: fullToken(cached), input: fullToken(input) }) : t("usage.cacheHitUnavailable")
+  };
+  return [
+    token("Input", t("usage.input"), usage.input), token("Cached", t("usage.cached"), usage.cached_input), hitRate,
+    token("CacheWrite", t("usage.cacheWrite"), usage.cache_write_input), token("Output", t("usage.output"), usage.output),
+    token("Reasoning", reasoningLabel, usage.reasoning_output)
+  ];
+}
+
 function renderHourlySelection(point) {
   const totalNode = $("#hourlyTotal");
   if (!point) {
@@ -822,13 +840,11 @@ function renderHourlySelection(point) {
   $("#hourlyModes").innerHTML = modeDetail(point);
   $("#hourlyWindowLabel").textContent = formatHourWindow(point.start, point.end);
   totalNode.textContent = formatToken(total);
-  totalNode.title = `${fullToken(total)} Total Token`;
+  totalNode.title = `${t("overview.total")} · ${fullToken(total)}`;
   totalNode.classList.remove("loading");
-  $("#hourlyLedger").innerHTML = [
-    ["hourlyInput", "Input", usage.input], ["hourlyCached", "Cached", usage.cached_input],
-    ["hourlyCacheWrite", "Cache Write", usage.cache_write_input], ["hourlyOutput", "Output", usage.output],
-    ["hourlyReasoning", "Reasoning", usage.reasoning_output]
-  ].map(([id, name, value]) => `<span><small>${name}</small><strong id="${id}" title="${fullToken(value)}">${formatToken(value)}</strong></span>`).join("");
+  $("#hourlyLedger").innerHTML = tokenMetrics(usage).map(({ key, label, text, title }) =>
+    `<span><small>${escapeHTML(label)}</small><strong id="hourly${key}" title="${escapeHTML(title)}">${text}</strong></span>`
+  ).join("");
 }
 
 function finishHourlyContextUpdate() {
@@ -1028,15 +1044,14 @@ function renderOverviewSummary(summary) {
   const total = usageTotal(summary.usage);
   const totalNode = $("#overviewTotal");
   totalNode.textContent = formatToken(total);
-  totalNode.title = `${fullToken(total)} Total Token`;
+  totalNode.title = `${t("overview.total")} · ${fullToken(total)}`;
   $("#overviewExactTotal").textContent = t("range.exactTotal", { tokens: fullToken(total) });
   totalNode.classList.remove("loading");
   const usage = summary.usage || emptyUsage();
   $("#overviewTokenModes").innerHTML = modeDetail(summary);
-  $("#overviewTokenBreakdown").innerHTML = [
-    ["Input", usage.input], ["Cached", usage.cached_input], ["Cache Write", usage.cache_write_input],
-    ["Output", usage.output], ["Reasoning", usage.reasoning_output]
-  ].map(([label, value]) => `<span>${label}<b title="${fullToken(value)}">${formatToken(value)}</b></span>`).join("");
+  $("#overviewTokenBreakdown").innerHTML = tokenMetrics(usage).map(({ key, label, text, title }) =>
+    `<span>${escapeHTML(label)}<b id="overview${key}" title="${escapeHTML(title)}">${text}</b></span>`
+  ).join("");
   state.dataQualityNotes = [];
   renderQualityBanner();
 }
@@ -1339,14 +1354,13 @@ function renderDayDetail(point, report, loadingModels = false) {
   $("#dayTotal").title = `${fullToken(total)} Token`;
   const regular = Math.max(0, Number(usage.input || 0) - Number(usage.cached_input || 0) - Number(usage.cache_write_input || 0));
   const parts = [
-    ["regular", regular, "Regular Input"], ["cached", usage.cached_input, "Cached Input"],
-    ["write", usage.cache_write_input, "Cache Write"], ["output", usage.output, "Output"]
+    ["regular", regular, t("usage.regularInput")], ["cached", usage.cached_input, t("usage.cachedInput")],
+    ["write", usage.cache_write_input, t("usage.cacheWrite")], ["output", usage.output, t("usage.output")]
   ];
-  $("#dayComposition").innerHTML = total ? parts.filter(([, value]) => Number(value || 0) > 0).map(([className, value, label]) => `<i class="${className}" style="width:${Number(value) / total * 100}%" title="${label} ${fullToken(value)}"></i>`).join("") : "";
-  $("#dayLedger").innerHTML = [
-    ["Input", usage.input], ["Cached", usage.cached_input], ["Cache Write", usage.cache_write_input],
-    ["Output", usage.output], ["Reasoning ⊂ Output", usage.reasoning_output]
-  ].map(([label, value]) => `<div><dt>${label}</dt><dd title="${fullToken(value)}">${formatToken(value)}</dd></div>`).join("");
+  $("#dayComposition").innerHTML = total ? parts.filter(([, value]) => Number(value || 0) > 0).map(([className, value, label]) => `<i class="${className}" style="width:${Number(value) / total * 100}%" title="${escapeHTML(label)} ${fullToken(value)}"></i>`).join("") : "";
+  $("#dayLedger").innerHTML = tokenMetrics(usage, t("usage.reasoningInOutput")).map(({ key, label, text, title }) =>
+    `<div><dt>${escapeHTML(label)}</dt><dd id="day${key}" title="${escapeHTML(title)}">${text}</dd></div>`
+  ).join("");
   $("#dayCost").textContent = estimateDisplay(estimate);
   $("#dayCost").title = costModes(estimate);
   $("#dayCoverage").textContent = `${estimateLabel(estimate)} · ${costModes(estimate)}`;
