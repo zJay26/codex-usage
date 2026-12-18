@@ -20,16 +20,17 @@ schema v7 到 v8 为增量迁移，不清除账目或扫描游标，不要求全
 
 ## 费用口径
 
-加速费用以 Standard 短上下文 API 文本价格为基数，乘以 Codex 订阅内含额度倍率。下表用于本地估算，包括旧型号的历史数据。定价核对日期为 2026-11-19。[OpenAI 速度倍率](https://learn.chatgpt.com/docs/pricing)
+加速费用以 Standard 短上下文 API 文本价格为基数，乘以 Codex 订阅内含额度倍率。下表用于本地估算，包括旧型号的历史数据。定价核对日期为 2026-12-18。[OpenAI 速度倍率](https://learn.chatgpt.com/docs/pricing)
 
 | 模型 | Fast | Ultrafast |
 |---|---:|---:|
+| GPT-6.3 Astra | 2× | — |
 | GPT-6.2 Sol、GPT-6.2 Astra | 2× | 6× |
 | GPT-6.1 Sol、GPT-6 Astra | 2.5× | 8× |
 | GPT-6 Sol/Luna、GPT-5.6 Sol/Terra/Luna、GPT-5.5 | 2.5× | — |
 | GPT-5.4 | 2× | — |
 
-缺少价格或倍率的部分列入未定价 Token。6.2 的 Cache Write 采用 30 分钟保留价。长上下文、12 小时缓存、购买 credits、API 或 Enterprise PAYG 的实际费用请按对应账单口径核对。
+缺少价格或倍率的部分列入未定价 Token。GPT-6.3 Astra 不支持 Ultrafast，遇到此组合时保留用量并标记倍率缺失。GPT-6.3 Astra 和 GPT-6.2 的 Cache Write 采用 30 分钟保留价。长上下文、12 小时缓存、购买 credits、API 或 Enterprise PAYG 的实际费用请按对应账单口径核对。
 
 ## API 与导出
 

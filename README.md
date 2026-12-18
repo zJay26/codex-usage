@@ -105,7 +105,7 @@ Windows、Linux / WSL、macOS 均可使用，一个程序即可安装，无需�
 | 多维用量归属 | 按模型、来源、项目、Thread、Session，以及主任务、Subagent、Guardian、Memory 理解消耗 |
 | 主任务与子任务树 | 折叠查看明确父子关系，区分本任务与含子任务用量；费用列仅计本任务 |
 | 搜索、筛选与导出 | 搜索任务标题、Session ID、项目、模型或来源，组合日期 / 模式 / Agent 等筛选，一键导出当前范围的 JSON / CSV |
-| 可配置的模型定价 | 内置 GPT-6.2 Sol、GPT-6.2 Astra 等模型的公开价格，支持本机模型映射、自定义单价和未定价用量提示 |
+| 可配置的模型定价 | 内置 GPT-6.3 Astra、GPT-6.2 Sol、GPT-6.2 Astra 等模型的公开价格，支持本机模型映射、自定义单价和未定价用量提示 |
 | 顺手的界面 | 中英双语、明暗主题、字体与密度设置、减少动态效果、手机适配；统计与费用始终跟随同一筛选范围 |
 | 逐电脑独立统计 | 公司电脑、家用电脑及 Windows / WSL / Linux / macOS 主机分别查看，定位各自的消耗 |
 | 持续更新与数据核对 | 自动整理历史并增量扫描；识别重复、fork 重放和压缩请求，需要重建时保留统计并请求确认 |
@@ -198,14 +198,15 @@ Dashboard 固定为“概览 / 每日 / 明细”三个一级视图。概览默�
 
 ### 5. API 等价成本
 
-Dashboard 可分别筛选常规、Fast 和 Ultrafast。原始 Token 直接按日志计数。GPT-6.2 Sol 和 Astra 的费用估算使用订阅内含额度倍率，Fast 为 2×，Ultrafast 为 6×。模式取自同一轮的明确记录，未确认部分暂归常规。其他模型的倍率见 [模式及接口说明](docs/fast-mode-accounting.md)。[OpenAI 速度倍率](https://learn.chatgpt.com/docs/pricing)
+Dashboard 可分别筛选常规、Fast 和 Ultrafast。原始 Token 直接按日志计数。GPT-6.3 Astra 的 Fast 按 2× 估算，暂不支持 Ultrafast。GPT-6.2 Sol 和 Astra 的费用估算使用订阅内含额度倍率，Fast 为 2×，Ultrafast 为 6×。模式取自同一轮的明确记录，未确认部分暂归常规。其他模型的倍率见 [模式及接口说明](docs/fast-mode-accounting.md)。[OpenAI 速度倍率](https://learn.chatgpt.com/docs/pricing)
 
 费用在查询时流式读取已经过去重、归属规则筛选后的规范事件，不写入 SQLite，也不会改变原有 Token 统计。计算使用定点 nano-USD：Cached Input 与 Cache Write 从 Input 中扣除，Reasoning 已包含在 Output 中，不会重复收费。
 
-内置 Standard 短上下文文本价格目录更新于 **2026-11-19**，单位为 USD / 1M Token。
+内置 Standard 短上下文文本价格目录更新于 **2026-12-18**，单位为 USD / 1M Token。
 
 | 模型 | Input | Cached | Cache Write | Output |
 |---|---:|---:|---:|---:|
+| [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
 | [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
@@ -221,7 +222,7 @@ Dashboard 可分别筛选常规、Fast 和 Ultrafast。原始 Token 直接按日
 | [GPT-5.3-Codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex) | 1.75 | 0.175 | 未公开 | 14.00 |
 | [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | 1.75 | 0.175 | 未公开 | 14.00 |
 
-GPT-6.2 两款模型的 Cache Write 使用 30 分钟缓存写入价。日志中的合计数不足以判定每次请求的上下文档位和缓存保留时长，估算统一采用上表基价。页面同时给出定价覆盖率和未定价原因。
+GPT-6.3 Astra 和两款 GPT-6.2 模型的 Cache Write 使用 30 分钟缓存写入价。日志中的合计数不足以判定每次请求的上下文档位和缓存保留时长，估算统一采用上表基价。页面同时给出定价覆盖率和未定价原因。
 
 本软件将独立的 `codex-auto-review` 默认按零价估算，Token 仍正常统计。这是根据维护者收到的 Tibo 免费说明采用的本地计价规则；截至 2026-10-07，尚未找到明确的官方公开免费条款，不作为官方 API 报价。已有手动覆写继续优先，删除该项覆写后恢复默认零价。只匹配这一模型标识，不会使开启 Auto-review 的主模型免费；历史估算同样使用当前规则。
 

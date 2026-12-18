@@ -8,7 +8,7 @@ import (
 )
 
 const FastWeightedBasis = "codex_fast_weighted"
-const FastRulesAsOf = "2026-11-19"
+const FastRulesAsOf = "2026-12-18"
 const FastRulesSource = "https://learn.chatgpt.com/docs/pricing"
 
 func ValidBasis(basis string) bool {
@@ -42,7 +42,7 @@ func FastMultiplier(modelID string) (int64, int64, bool) {
 	switch entry.Model {
 	case "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5":
 		return 5, 2, true
-	case "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.4":
+	case "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.4":
 		return 2, 1, true
 	default:
 		return 0, 0, false
