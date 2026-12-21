@@ -157,8 +157,13 @@ func TestArchiveOwnerCacheRechecksModifiedFile(t *testing.T) {
 	if got := archiveOwnerLookup(ctx, first, next)(path); got != "scope-test" || next[path] != first[path] {
 		t.Fatalf("owner not retained: %q", got)
 	}
-	write(`{"type":"session_meta","payload":{"id":"replacement-session"}}` + "\n")
-	if got := archiveOwnerLookup(ctx, next, make(map[string]archiveOwner))(path); got != "replacement-session" {
+	// Keep the compressed size identical so only the prefix distinguishes owners.
+	write(strings.Replace(accountingMeta, "scope-test", "other-test", 1))
+	info, err := os.Stat(path)
+	if err != nil || info.Size() != first[path].size {
+		t.Fatalf("expected a same-size replacement: %v, %v", info, err)
+	}
+	if got := archiveOwnerLookup(ctx, next, make(map[string]archiveOwner))(path); got != "other-test" {
 		t.Fatalf("stale owner after replacement: %q", got)
 	}
 }

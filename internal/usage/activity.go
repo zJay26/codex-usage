@@ -2,26 +2,21 @@ package usage
 
 import (
 	"context"
+	"maps"
 	"os"
 	"sync"
 )
 
-type fileStamp struct {
-	size          int64
-	modifiedNanos int64
-}
-
-// ActivityProbe performs a metadata-only pass over rollout files. It avoids
-// opening JSONL, reading the Codex state database, hashing prefixes, or writing
-// SQLite. A full scanner pass is only needed when this snapshot changes.
+// ActivityProbe tracks paths and sizes without opening rollouts. Periodic
+// scans still verify prefixes even when this snapshot has not changed.
 type ActivityProbe struct {
 	mu          sync.Mutex
 	initialized bool
-	files       map[string]fileStamp
+	files       map[string]int64
 }
 
 func (p *ActivityProbe) Changed(ctx context.Context, homes []string) (bool, error) {
-	current := map[string]fileStamp{}
+	current := map[string]int64{}
 	for _, home := range homes {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -34,7 +29,7 @@ func (p *ActivityProbe) Changed(ctx context.Context, homes []string) (bool, erro
 			if err != nil || info.IsDir() {
 				continue
 			}
-			current[pathKey(path)] = fileStamp{size: info.Size(), modifiedNanos: info.ModTime().UnixNano()}
+			current[pathKey(path)] = info.Size()
 		}
 	}
 
@@ -45,15 +40,7 @@ func (p *ActivityProbe) Changed(ctx context.Context, homes []string) (bool, erro
 		p.files = current
 		return false, nil
 	}
-	changed := len(current) != len(p.files)
-	if !changed {
-		for path, stamp := range current {
-			if previous, ok := p.files[path]; !ok || previous != stamp {
-				changed = true
-				break
-			}
-		}
-	}
+	changed := !maps.Equal(current, p.files)
 	p.files = current
 	return changed, nil
 }
