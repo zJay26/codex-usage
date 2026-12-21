@@ -31,7 +31,7 @@ import (
 )
 
 var (
-	Version   = "2.9.0"
+	Version   = "2.9.1"
 	Commit    = "dev"
 	BuildDate = "unknown"
 )

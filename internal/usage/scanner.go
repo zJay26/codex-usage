@@ -235,30 +235,13 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 		}
 		pendingForkReplay := cursor.ForkedFromID != "" && cursor.ReplayOffset == 0 && cursor.Offset == 0
 		compressed := compressedRollout(path)
-		if (compressed || cursor.Offset >= info.Size()) && cursor.Size == info.Size() &&
-			!pendingForkReplay &&
-			cursor.ModifiedNanos == info.ModTime().UnixNano() {
-			if err := s.backfillJSONLModes(ctx, home, path, cursor); err != nil {
-				return result, err
-			}
-			if err := s.Store.ClearResolvedFileWarnings(ctx, path); err != nil {
-				return result, err
-			}
-			return result, nil
-		}
-		switch {
-		case (!compressed && cursor.Offset > info.Size()) || cursor.Size > info.Size():
+		if (!compressed && cursor.Offset > info.Size()) || cursor.Size > info.Size() {
 			return result, &RebuildRequiredError{Kind: "rollout_truncated", Path: path,
 				Detail: fmt.Sprintf("文件从 %d 缩短到 %d", cursor.Size, info.Size())}
-		case cursor.Size == info.Size() && cursor.ModifiedNanos != 0 && cursor.ModifiedNanos != info.ModTime().UnixNano():
-			return result, &RebuildRequiredError{Kind: "rollout_rewritten", Path: path,
-				Detail: "文件大小未变但修改时间变化"}
 		}
-		probeBytes := cursor.Size
-		if probeBytes > 4096 {
-			probeBytes = 4096
-		}
-		prefix, hashErr := hashFilePrefix(path, probeBytes)
+		// Verify the saved prefix before skipping a same-size file. Timestamps
+		// can change without a rewrite, or stay the same across a replacement.
+		prefix, hashErr := hashFilePrefix(path, cursor.Size)
 		if hashErr != nil {
 			return result, hashErr
 		}
@@ -266,6 +249,13 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 			return result, &RebuildRequiredError{Kind: "rollout_rewritten", Path: path,
 				Detail: "文件已在原有扫描范围内重写"}
 		}
+		if cursor.Size == info.Size() && (compressed || cursor.Offset == info.Size()) && !pendingForkReplay {
+			if err := s.backfillJSONLModes(ctx, home, path, cursor); err != nil {
+				return result, err
+			}
+			return result, s.Store.ClearResolvedFileWarnings(ctx, path)
+		}
+		cursor.ModifiedNanos = 0 // Legacy column, ignored even for pre-upgrade cursors.
 		if pendingForkReplay {
 			inspection, inspectErr := s.inspectRollout(ctx, path, info.Size())
 			if inspectErr != nil {
@@ -278,8 +268,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 				cursor.Cumulative = inspection.Baseline
 			} else {
 				cursor.Size = info.Size()
-				cursor.ModifiedNanos = info.ModTime().UnixNano()
-				cursor.PrefixHash, err = hashFilePrefix(path, minInt64(info.Size(), 4096))
+				cursor.PrefixHash, err = hashFilePrefix(path, info.Size())
 				if err != nil {
 					return result, err
 				}
@@ -322,8 +311,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 			// A fork is written in stages. Do not expose its copied parent
 			// prefix as child usage while the parent boundary is incomplete.
 			cursor.Size = info.Size()
-			cursor.ModifiedNanos = info.ModTime().UnixNano()
-			cursor.PrefixHash, err = hashFilePrefix(path, minInt64(info.Size(), 4096))
+			cursor.PrefixHash, err = hashFilePrefix(path, info.Size())
 			if err != nil {
 				return result, err
 			}
@@ -405,8 +393,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 	cursor.CodexHome = home
 	cursor.Offset = committedOffset
 	cursor.Size = info.Size()
-	cursor.ModifiedNanos = info.ModTime().UnixNano()
-	cursor.PrefixHash, err = hashFilePrefix(path, minInt64(info.Size(), 4096))
+	cursor.PrefixHash, err = hashFilePrefix(path, info.Size())
 	if err != nil {
 		return result, err
 	}
@@ -1025,7 +1012,8 @@ func validTokenUsage(usage model.TokenUsage) bool {
 		usage.Input+usage.Output == usage.Total
 }
 
-func hashFilePrefix(path string, length int64) (string, error) {
+func hashFilePrefix(path string, size int64) (string, error) {
+	length := minInt64(size, 4096)
 	if length <= 0 {
 		return "", nil
 	}

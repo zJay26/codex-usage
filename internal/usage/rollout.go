@@ -24,8 +24,9 @@ func isRollout(path string) bool {
 var errRolloutZstd = errors.New("invalid zstd rollout")
 
 type archiveOwner struct {
-	stamp fileStamp
-	id    string
+	size   int64
+	prefix string
+	id     string
 }
 
 func archiveOwnerLookup(ctx context.Context, previous, current map[string]archiveOwner) func(string) string {
@@ -38,10 +39,13 @@ func archiveOwnerLookup(ctx context.Context, previous, current map[string]archiv
 		if err != nil {
 			return ""
 		}
-		stamp := fileStamp{size: info.Size(), modifiedNanos: info.ModTime().UnixNano()}
+		prefix, err := hashFilePrefix(path, info.Size())
+		if err != nil {
+			return ""
+		}
 		entry, ok := previous[path]
-		if !ok || entry.stamp != stamp {
-			entry = archiveOwner{stamp: stamp, id: rolloutOwner(ctx, path)}
+		if !ok || entry.size != info.Size() || entry.prefix != prefix {
+			entry = archiveOwner{size: info.Size(), prefix: prefix, id: rolloutOwner(ctx, path)}
 		}
 		if entry.id != "" {
 			current[path] = entry

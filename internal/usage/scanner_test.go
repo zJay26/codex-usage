@@ -901,6 +901,65 @@ func TestSameTotalClassificationCorrectionCanReachEarlierEvents(t *testing.T) {
 	}
 }
 
+func TestTimestampOnlyChangeDoesNotBlockLaterRollouts(t *testing.T) {
+	for _, suffix := range []string{".jsonl", ".jsonl.zst"} {
+		t.Run(suffix, func(t *testing.T) {
+			ctx := context.Background()
+			st, home, plain := accountingFixture(t)
+			path := strings.TrimSuffix(plain, ".jsonl") + suffix
+			encode := func(text string) []byte {
+				if compressedRollout(path) {
+					return zstdFrame(t, text)
+				}
+				return []byte(text)
+			}
+			if err := os.WriteFile(path, encode(accountingMeta+accountingTurn("one")+accountingToken(20, 20)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			scanResponses(t, st, home)
+			// Simulate a cursor written by a version that persisted mtime.
+			cursor, found, err := st.GetCursor(ctx, path)
+			if err != nil || !found {
+				t.Fatalf("missing initial cursor: %v", err)
+			}
+			cursor.ModifiedNanos = time.Unix(1600000000, 0).UnixNano()
+			if err := st.PutCursor(ctx, cursor); err != nil {
+				t.Fatal(err)
+			}
+			probe := &ActivityProbe{}
+			if _, err := probe.Changed(ctx, []string{home}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AddWarning(ctx, "rollout_rewritten", path, "legacy mtime warning"); err != nil {
+				t.Fatal(err)
+			}
+			changed := time.Unix(1700000000, 0)
+			if err := os.Chtimes(path, changed, changed); err != nil {
+				t.Fatal(err)
+			}
+			if active, err := probe.Changed(ctx, []string{home}); err != nil || active {
+				t.Errorf("timestamp alone triggered activity: %v, %v", active, err)
+			}
+			writeDiscoveryRollout(t, filepath.Join(home, "sessions", "b.jsonl"), "other")
+			if got := scanResponses(t, st, home); got.EventsInserted != 1 || got.Records != 2 {
+				t.Fatalf("expected only the new session to be read: %+v", got)
+			}
+			if warnings, err := st.Warnings(ctx, 5); err != nil || len(warnings) != 0 {
+				t.Fatalf("stale rewrite warning: %+v, %v", warnings, err)
+			}
+			accountingTotal(t, st, 30)
+			appendAccounting(t, path, string(encode(accountingToken(25, 5))))
+			if err := os.Chtimes(path, changed, changed); err != nil {
+				t.Fatal(err)
+			}
+			if got := scanResponses(t, st, home); got.EventsInserted != 1 || got.Records != 1 {
+				t.Fatalf("expected only the appended record: %+v", got)
+			}
+			accountingTotal(t, st, 35)
+		})
+	}
+}
+
 func TestRewriteAndTruncationWaitForApprovalBeforeReplacingHistory(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, ".codex")
@@ -926,8 +985,8 @@ func TestRewriteAndTruncationWaitForApprovalBeforeReplacingHistory(t *testing.T)
 	if err := os.WriteFile(path, []byte(makeContent(600, 200, 800)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	changed := info.ModTime().Add(2 * time.Second)
-	if err := os.Chtimes(path, changed, changed); err != nil {
+	// The prefix alone must detect a real rewrite, even with the same timestamp.
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := scanner.Scan(context.Background(), []string{home}, false); err == nil {
