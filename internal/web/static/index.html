@@ -100,6 +100,10 @@
           <strong class="hero-value loading" id="overviewTotal">—</strong>
           <p class="exact-total" id="overviewExactTotal" hidden></p>
           <div class="mode-token-breakdown" id="overviewTokenModes"></div>
+          <div class="mode-coverage" id="modeCoverage" hidden>
+            <span id="modeCoverageLabel"></span>
+            <button class="text-button pressable" id="overviewUnknown" type="button" data-mode-filter="unknown" hidden></button>
+          </div>
           <div class="metric-breakdown" id="overviewTokenBreakdown"></div>
         </article>
         <div class="hero-divider" aria-hidden="true"></div>
@@ -200,7 +204,8 @@
           <div class="section-head compact"><h2 id="sourceTitle" data-i18n="provenance.title">数据来源与归属</h2></div>
           <dl class="provenance-list">
             <div><dt data-i18n="provenance.machineId">机器 ID</dt><dd><code id="machineId">—</code></dd></div>
-            <div><dt data-i18n="provenance.lastScan">最后扫描</dt><dd id="lastScan">—</dd></div>
+            <div><dt data-i18n="provenance.lastScan">上次完整扫描</dt><dd id="lastScan">—</dd></div>
+            <div><dt data-i18n="provenance.modes">模式诊断</dt><dd id="modeProgress">—</dd></div>
             <div><dt data-i18n="provenance.source">计数来源</dt><dd id="sourceStatus">—</dd></div>
             <div><dt data-i18n="provenance.stateRole">状态库角色</dt><dd><strong data-i18n="provenance.metadataOnly">仅发现与 metadata</strong></dd></div>
           </dl>
@@ -329,7 +334,7 @@
     <div class="dialog-frame">
       <div class="dialog-head"><h2 id="filterTitle" data-i18n="filter.title">筛选当前电脑的数据</h2><button class="dialog-close pressable" type="button" data-close aria-label="关闭筛选" data-i18n-aria-label="action.closeFilter">×</button></div>
       <form class="filter-form" id="filterForm">
-        <label><span data-i18n="filter.mode">运行模式</span><select id="filterMode"><option value="" data-i18n="mode.allModes">全部模式</option><option value="regular" data-i18n="mode.regular">常规</option><option value="fast_only">Fast</option><option value="ultrafast">Ultrafast</option><option value="fast" data-i18n="mode.fast">Fast + Ultrafast</option></select></label>
+        <label><span data-i18n="filter.mode">运行模式</span><select id="filterMode"><option value="" data-i18n="mode.allModes">全部模式</option><option value="regular" data-i18n="mode.regularAssumed">常规（含未确认）</option><option value="fast_only">Fast</option><option value="ultrafast">Ultrafast</option><option value="fast" data-i18n="mode.fast">Fast + Ultrafast</option><option value="unknown" data-i18n="mode.unknown">模式未确认</option></select></label>
         <label><span data-i18n="filter.date">日期</span><input id="filterDate" type="date" aria-label="筛选日期" data-i18n-aria-label="filter.dateAria"></label>
         <label><span data-i18n="filter.model">模型</span><select id="filterModel"><option value="" data-i18n="filter.allModels">全部模型</option></select></label>
         <label><span data-i18n="filter.source">来源</span><select id="filterSource"><option value="" data-i18n="filter.allSources">全部来源</option></select></label>
@@ -417,7 +422,7 @@
   <dialog class="modal-dialog" id="rebuildDialog" aria-labelledby="rebuildTitle">
     <div class="dialog-frame">
       <div class="dialog-head"><h2 id="rebuildTitle" data-i18n="rebuild.title">需要重建统计数据</h2><button class="dialog-close pressable" type="button" data-close aria-label="关闭重建确认" data-i18n-aria-label="action.closeRebuild">×</button></div>
-      <p class="dialog-intro" data-i18n="rebuild.intro">检测到本地 JSONL 历史发生变化。重建会先清空当前派生统计，再仅从当前仍存在的 JSONL 重新计算；已删除的 JSONL 数据可能从统计中消失。</p>
+      <p class="dialog-intro" data-i18n="rebuild.intro">重建前请备份并核对源文件。只有扫描成功后才会替换统计，已删除源文件的历史可能从统计中消失。</p>
       <p class="dialog-intro" id="rebuildDetail"></p>
       <div class="dialog-actions"><button class="action-button quiet pressable" type="button" data-close data-i18n="rebuild.keep">保留现有统计</button><button class="action-button primary pressable" id="confirmRebuild" type="button" data-i18n="rebuild.confirm">同意并重建</button></div>
     </div>

@@ -38,7 +38,10 @@ type Scanner struct {
 	Now               func() time.Time
 	mu                sync.Mutex
 	busy              atomic.Bool
+	lastAttempt       atomic.Pointer[ScanAttempt]
+	progress          atomic.Pointer[ScanProgress]
 	archiveOwners     map[string]archiveOwner
+	rollouts          []string        // 当前 Home 的发现结果，供分叉边界核对使用
 	turnBaselines     map[string]bool // private to one file transaction
 }
 
@@ -50,9 +53,45 @@ type ScanResult struct {
 	Corrections    int64    `json:"classification_corrections"`
 	Duplicates     int64    `json:"duplicates"`
 	Warnings       int64    `json:"warnings"`
+	BlockedFiles   int64    `json:"blocked_files"`
 	Unattributed   int64    `json:"unattributed_sessions"`
 	StateDatabases []string `json:"state_databases,omitempty"`
 	ElapsedMillis  int64    `json:"elapsed_ms"`
+	blockedPaths   map[string]bool
+}
+
+type ScanAttempt struct {
+	blockedPaths map[string]bool
+	FinishedAt   time.Time `json:"finished_at"`
+	Files        int64     `json:"files"`
+	BlockedFiles int64     `json:"blocked_files"`
+	Failed       bool      `json:"failed"`
+}
+
+type ScanProgress struct {
+	Home    int `json:"home"`
+	Homes   int `json:"homes"`
+	Checked int `json:"checked"`
+	Total   int `json:"total"`
+}
+
+func (s *Scanner) LastAttempt() *ScanAttempt {
+	if s == nil {
+		return nil
+	}
+	return s.lastAttempt.Load()
+}
+
+func (s *Scanner) Progress() *ScanProgress { return s.progress.Load() }
+
+func (a *ScanAttempt) Blocked(path string) bool { return a != nil && a.blockedPaths[path] }
+
+func (r *ScanResult) blockFile(path string) {
+	if r.blockedPaths == nil {
+		r.blockedPaths = make(map[string]bool)
+	}
+	r.blockedPaths[path] = true
+	r.BlockedFiles = int64(len(r.blockedPaths))
 }
 
 type HomeDiscovery struct {
@@ -65,12 +104,18 @@ type HomeDiscovery struct {
 	Warning     string
 }
 
-func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (ScanResult, error) {
+func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (result ScanResult, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.busy.Store(true)
 	defer s.busy.Store(false)
 	started := time.Now()
+	defer func() {
+		s.progress.Store(nil)
+		s.rollouts = nil
+		result.ElapsedMillis = time.Since(started).Milliseconds()
+		s.lastAttempt.Store(&ScanAttempt{FinishedAt: time.Now(), Files: result.Files, BlockedFiles: result.BlockedFiles, Failed: err != nil, blockedPaths: result.blockedPaths})
+	}()
 	if s.Store == nil {
 		return ScanResult{}, errors.New("scanner store is nil")
 	}
@@ -81,50 +126,60 @@ func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (ScanR
 		s.Now = time.Now
 	}
 	if rebuild {
-		s.archiveOwners = nil
-		if err := s.Store.ResetHistorical(ctx); err != nil {
-			return ScanResult{}, err
+		// 旧账本在整个重建期间仍可读。新账本仅在全部文件成功后提交。
+		err = s.Store.Ingest(ctx, func(tx *store.Store) error {
+			if resetErr := tx.ResetHistorical(ctx); resetErr != nil {
+				return resetErr
+			}
+			worker := Scanner{Store: tx, MaxRelevantRecord: s.MaxRelevantRecord, Now: s.Now}
+			var scanErr error
+			result, scanErr = worker.scanPass(ctx, homes, true, s.progress.Store)
+			return scanErr
+		})
+		if err != nil {
+			result.EventsInserted, result.Corrections = 0, 0
+			return result, err
 		}
-	} else if reason, required, err := s.Store.HistoricalRebuildReason(ctx); err != nil {
-		return ScanResult{}, err
+		s.archiveOwners = nil
+	} else if reason, required, checkErr := s.Store.HistoricalRebuildReason(ctx); checkErr != nil {
+		return ScanResult{}, checkErr
 	} else if required {
 		rebuildErr := &RebuildRequiredError{Kind: "schema_upgrade_rebuild", Detail: reason}
 		_ = s.Store.AddWarning(ctx, rebuildErr.Kind, rebuildErr.Path, rebuildErr.Error())
 		return ScanResult{Homes: len(homes), Warnings: 1}, rebuildErr
+	} else {
+		result, err = s.scanPass(ctx, homes, false, s.progress.Store)
 	}
-	result, err := s.scanPass(ctx, homes)
-	var changed *RebuildRequiredError
-	if errors.As(err, &changed) {
-		result.Warnings++
-		_ = s.Store.AddWarning(ctx, changed.Kind, changed.Path, changed.Error())
-	}
-	if err == nil {
-		for _, rawHome := range homes {
-			if home, e := canonicalPath(rawHome); e == nil {
-				s.scanDiagnosticModes(ctx, home)
-			}
+	// 单个日志失败不应阻断已入账请求的诊断回填。
+	for _, rawHome := range homes {
+		if home, e := canonicalPath(rawHome); e == nil && ctx.Err() == nil {
+			s.scanDiagnosticModes(ctx, home)
 		}
 	}
-	result.ElapsedMillis = time.Since(started).Milliseconds()
 	return result, err
 }
 
-func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, error) {
+func (s *Scanner) scanPass(ctx context.Context, homes []string, rebuilding bool, report func(*ScanProgress)) (ScanResult, error) {
 	result := ScanResult{Homes: len(homes)}
+	var firstFailure error
 	seenSessionHome := map[string]string{}
 	owners := make(map[string]archiveOwner)
 	owner := archiveOwnerLookup(ctx, s.archiveOwners, owners)
-	for _, rawHome := range homes {
+	for homeIndex, rawHome := range homes {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
 		home, err := canonicalPath(rawHome)
 		if err != nil {
+			if rebuilding {
+				return result, err
+			}
 			result.Warnings++
 			_ = s.Store.AddWarning(ctx, "home_path", rawHome, err.Error())
 			continue
 		}
 		discovery := discoverHome(ctx, home, owner)
+		s.rollouts = discovery.Paths
 		if discovery.StateDB != "" {
 			result.StateDatabases = append(result.StateDatabases, discovery.StateDB)
 		}
@@ -154,11 +209,21 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, err
 		}
 
 		var files int64
-		for _, path := range discovery.Paths {
+		blockedBefore := result.BlockedFiles
+		moved, err := s.movedWarnings(ctx, home, discovery.Paths)
+		if err != nil {
+			return result, err
+		}
+		for i, path := range discovery.Paths {
+			report(&ScanProgress{Home: homeIndex + 1, Homes: len(homes), Checked: i, Total: len(discovery.Paths)})
 			info, statErr := os.Stat(path)
 			if statErr != nil || info.IsDir() {
+				if rebuilding && statErr != nil {
+					return result, statErr
+				}
 				if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 					result.Warnings++
+					result.blockFile(path)
 					_ = s.Store.AddWarning(ctx, "rollout_stat", path, statErr.Error())
 				}
 				continue
@@ -168,36 +233,49 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string) (ScanResult, err
 			}
 			files++
 			result.Files++
-			fileResult, err := s.scanFile(ctx, home, path, metadata[pathKey(path)])
+			fileResult, err := s.scanFile(ctx, home, path, metadata[pathKey(path)], moved[path])
 			result.Records += fileResult.Records
 			result.EventsInserted += fileResult.EventsInserted
 			result.Corrections += fileResult.Corrections
 			result.Duplicates += fileResult.Duplicates
 			result.Warnings += fileResult.Warnings
 			if err != nil {
+				if rebuilding || ctx.Err() != nil {
+					return result, err
+				}
 				var changed *RebuildRequiredError
-				if errors.As(err, &changed) {
+				var pathErr *os.PathError
+				kind := "rollout_scan"
+				switch {
+				case errors.As(err, &changed):
+					kind = changed.Kind
+				case errors.Is(err, errRolloutZstd):
+					kind = "rollout_zstd"
+				case errors.Is(err, store.ErrResponseConflict), errors.As(err, &pathErr):
+				default:
 					return result, err
 				}
 				result.Warnings++
-				if errors.Is(err, errRolloutZstd) {
-					// 文件事务已回滚。正在写入或损坏的归档不能阻塞其他会话。
-					if warnErr := s.Store.AddWarning(ctx, "rollout_zstd", path, err.Error()); warnErr != nil {
-						return result, warnErr
-					}
-					continue
+				result.blockFile(path)
+				if warnErr := s.Store.AddWarning(ctx, kind, path, err.Error()); warnErr != nil {
+					return result, warnErr
 				}
-				_ = s.Store.AddWarning(ctx, "rollout_scan", path, err.Error())
-				return result, err
+				if firstFailure == nil && kind != "rollout_zstd" {
+					firstFailure = err
+				}
 			}
 		}
 
+		report(nil)
+		if result.BlockedFiles != blockedBefore {
+			continue
+		}
 		if err := s.Store.UpdateScanState(ctx, home, discovery.StateDB, files, discovery.WarningKind, discovery.Warning); err != nil {
 			return result, err
 		}
 	}
 	s.archiveOwners = owners
-	return result, nil
+	return result, firstFailure
 }
 
 func (s *Scanner) Busy() bool { return s.busy.Load() }
@@ -230,27 +308,39 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 	}
 	var owner sessionMetaPayload
 	if exists {
+		compressed := compressedRollout(path)
+		var change *RebuildRequiredError
+		if (!compressed && cursor.Offset > info.Size()) || cursor.Size > info.Size() {
+			change = &RebuildRequiredError{Kind: "rollout_truncated", Path: path,
+				Detail: fmt.Sprintf("文件从 %d 缩短到 %d", cursor.Size, info.Size())}
+		} else if prefix, hashErr := hashFilePrefix(path, cursor.Size); hashErr != nil {
+			return result, hashErr
+		} else if cursor.PrefixHash != "" && prefix != cursor.PrefixHash {
+			change = &RebuildRequiredError{Kind: "rollout_rewritten", Path: path,
+				Detail: "文件已在原有扫描范围内重写"}
+		}
+		if change != nil {
+			if !compressed {
+				return result, change
+			}
+			verified, verifyErr := s.verifyReplacement(ctx, home, path, cursor, info)
+			if verifyErr != nil {
+				return result, verifyErr
+			}
+			if !verified {
+				return result, change
+			}
+			exists = false
+		}
+	}
+	if exists {
 		if err := s.backfillRelationship(ctx, path, cursor); err != nil {
 			return result, err
 		}
 		pendingForkReplay := cursor.ForkedFromID != "" && cursor.ReplayOffset == 0 && cursor.Offset == 0
 		compressed := compressedRollout(path)
-		if (!compressed && cursor.Offset > info.Size()) || cursor.Size > info.Size() {
-			return result, &RebuildRequiredError{Kind: "rollout_truncated", Path: path,
-				Detail: fmt.Sprintf("文件从 %d 缩短到 %d", cursor.Size, info.Size())}
-		}
-		// Verify the saved prefix before skipping a same-size file. Timestamps
-		// can change without a rewrite, or stay the same across a replacement.
-		prefix, hashErr := hashFilePrefix(path, cursor.Size)
-		if hashErr != nil {
-			return result, hashErr
-		}
-		if cursor.PrefixHash != "" && prefix != cursor.PrefixHash {
-			return result, &RebuildRequiredError{Kind: "rollout_rewritten", Path: path,
-				Detail: "文件已在原有扫描范围内重写"}
-		}
 		if cursor.Size == info.Size() && (compressed || cursor.Offset == info.Size()) && !pendingForkReplay {
-			if err := s.backfillJSONLModes(ctx, home, path, cursor); err != nil {
+			if err := s.backfillJSONLModes(ctx, home, path, &cursor); err != nil {
 				return result, err
 			}
 			return result, s.Store.ClearResolvedFileWarnings(ctx, path)
@@ -263,6 +353,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 			}
 			if inspection.ReplayOffset > 0 {
 				owner = inspection.Owner
+				cursor.Accounting.AppliedTier = inspection.AppliedTier
 				cursor.Offset = inspection.ReplayOffset
 				cursor.ReplayOffset = inspection.persistedReplayOffset()
 				cursor.Cumulative = inspection.Baseline
@@ -304,6 +395,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 				inspection.Owner.ThreadSource)
 		}
 		if inspection.ReplayOffset > 0 {
+			cursor.Accounting.AppliedTier = inspection.AppliedTier
 			cursor.Offset = inspection.ReplayOffset
 			cursor.ReplayOffset = inspection.persistedReplayOffset()
 			cursor.Cumulative = inspection.Baseline
@@ -322,7 +414,7 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 		}
 	}
 	if exists {
-		if err := s.backfillJSONLModes(ctx, home, path, cursor); err != nil {
+		if err := s.backfillJSONLModes(ctx, home, path, &cursor); err != nil {
 			return result, err
 		}
 	}
@@ -439,15 +531,16 @@ type envelope struct {
 }
 
 type sessionMetaPayload struct {
-	ID            string          `json:"id"`
-	SessionID     string          `json:"session_id"`
-	Cwd           string          `json:"cwd"`
-	Originator    string          `json:"originator"`
-	CLIValue      string          `json:"cli_version"`
-	Source        json.RawMessage `json:"source"`
-	ThreadSource  string          `json:"thread_source"`
-	ModelProvider string          `json:"model_provider"`
-	ForkedFromID  string          `json:"forked_from_id"`
+	HistoryBase   *historyBoundary `json:"history_base"`
+	ID            string           `json:"id"`
+	SessionID     string           `json:"session_id"`
+	Cwd           string           `json:"cwd"`
+	Originator    string           `json:"originator"`
+	CLIValue      string           `json:"cli_version"`
+	Source        json.RawMessage  `json:"source"`
+	ThreadSource  string           `json:"thread_source"`
+	ModelProvider string           `json:"model_provider"`
+	ForkedFromID  string           `json:"forked_from_id"`
 }
 
 type turnContextPayload struct {
@@ -458,9 +551,13 @@ type turnContextPayload struct {
 }
 
 type eventPayload struct {
-	Type   string          `json:"type"`
-	TurnID string          `json:"turn_id"`
-	Info   json.RawMessage `json:"info"`
+	Type           string `json:"type"`
+	TurnID         string `json:"turn_id"`
+	ThreadID       string `json:"thread_id"`
+	ThreadSettings struct {
+		ServiceTier json.RawMessage `json:"service_tier"`
+	} `json:"thread_settings"`
+	Info json.RawMessage `json:"info"`
 }
 
 type tokenInfo struct {
@@ -584,23 +681,24 @@ func (s *Scanner) processRecord(
 			return &recordError{err}
 		}
 		cursor.TurnID = firstNonEmpty(payload.TurnID, cursor.TurnID)
+		cursor.Accounting.PendingTurnID = ""
 		cursor.Model = firstNonEmpty(payload.Model, cursor.Model, meta.Model)
 		cursor.ProjectPath = firstNonEmpty(payload.Cwd, cursor.ProjectPath, meta.ProjectPath)
-		if len(payload.ServiceTier) > 0 && string(payload.ServiceTier) != "null" && payload.TurnID != "" {
-			var tier string
-			if json.Unmarshal(payload.ServiceTier, &tier) == nil {
-				if err := s.Store.PutTurnModes(ctx, []store.TurnMode{{Home: home, SessionID: cursor.SessionID, TurnID: payload.TurnID, Mode: model.ModeFromTier(tier, "jsonl_turn_context")}}); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return s.applyTurnContext(ctx, home, cursor.SessionID, payload)
 	case "token_usage_record":
 		return s.processResponse(ctx, env, path, home, meta, cursor, result)
 	case "event_msg":
 		var payload eventPayload
 		if err := json.Unmarshal(env.Payload, &payload); err != nil {
 			return &recordError{err}
+		}
+		if payload.Type == "thread_settings_applied" {
+			applyThreadSettings(cursor, payload)
+			return nil
+		}
+		if payload.Type == "task_started" {
+			cursor.Accounting.PendingTurnID = payload.TurnID
+			return nil
 		}
 		if payload.Type != "token_count" {
 			return nil
@@ -619,6 +717,16 @@ func (s *Scanner) processRecord(
 			return &recordError{fmt.Errorf("invalid token vector")}
 		}
 		cursor.TurnID = firstNonEmpty(payload.TurnID, cursor.TurnID)
+		if inherited, err := s.checkForkSnapshot(ctx, path, cursor, cursor.TurnID, info); err != nil {
+			return err
+		} else if inherited {
+			cursor.Accounting.LastTurnID = cursor.TurnID
+			cursor.Accounting.LastTokenUsage = info.Last.usage()
+			cursor.Cumulative = info.Total.usage()
+			cursor.LastEventID = ""
+			result.Duplicates++
+			return nil
+		}
 		unverifiedBoundary := selectCounterScope(cursor, info)
 		if detailed, err := s.Store.ResponseTurn(ctx, cursor.SessionID, cursor.TurnID); err != nil {
 			return err
@@ -735,6 +843,7 @@ func (s *Scanner) processRecord(
 		sessionID := firstNonEmpty(cursor.SessionID, meta.SessionID, "unknown-"+shortHash(path))
 		event := model.UsageEvent{
 			ID:          scopedEventID(sessionID, cursor, current),
+			ServiceMode: appliedMode(cursor),
 			Timestamp:   timestamp,
 			Segment:     cursor.Segment,
 			ObservedAt:  s.Now(),
@@ -820,6 +929,7 @@ type rolloutInspection struct {
 	ReplayOffset int64
 	Baseline     model.TokenUsage
 	Implicit     bool
+	AppliedTier  string
 
 	implicitCandidate bool
 	implicitOffset    int64
@@ -913,7 +1023,13 @@ func (s *Scanner) inspectRollout(ctx context.Context, path string, size int64) (
 				case "event_msg":
 					if out.OwnerID != "" && out.ForkedFromID != "" {
 						var payload eventPayload
-						if json.Unmarshal(env.Payload, &payload) == nil && payload.Type == "task_started" &&
+						if json.Unmarshal(env.Payload, &payload) != nil {
+							continue
+						}
+						if payload.Type == "thread_settings_applied" && payload.ThreadID == out.OwnerID {
+							out.AppliedTier = appliedTier(payload)
+						}
+						if payload.Type == "task_started" &&
 							uuidV7AtOrAfter(payload.TurnID, out.OwnerID) {
 							out.ReplayOffset = offset
 							return out, nil
@@ -1140,33 +1256,38 @@ func resolveStateRollout(home string, session model.SessionInfo, byName map[stri
 // Read a bounded prefix, never a full transcript or a copied parent metadata
 // record later in a fork. Incomplete or unverified headers remain unresolved.
 func rolloutOwner(ctx context.Context, path string) string {
+	header := rolloutHeader(ctx, path)
+	return firstNonEmpty(header.ID, header.SessionID)
+}
+
+func rolloutHeader(ctx context.Context, path string) sessionMetaPayload {
 	file, err := openRollout(ctx, path, math.MaxInt64, 0)
 	if err != nil {
-		return ""
+		return sessionMetaPayload{}
 	}
 	defer file.Close()
 	reader := bufio.NewReaderSize(io.LimitReader(file, 1<<20), 64<<10)
 	for ctx.Err() == nil {
 		record, _, complete, tooLarge, err := readSelectiveRecord(reader, 1<<20)
 		if !complete || err != nil {
-			return ""
+			return sessionMetaPayload{}
 		}
 		if tooLarge || len(record) == 0 {
 			continue
 		}
 		var env envelope
 		if json.Unmarshal(record, &env) != nil {
-			return ""
+			return sessionMetaPayload{}
 		}
 		if env.Type == "session_meta" {
 			var payload sessionMetaPayload
 			if json.Unmarshal(env.Payload, &payload) == nil {
-				return firstNonEmpty(payload.ID, payload.SessionID)
+				return payload
 			}
-			return ""
+			return sessionMetaPayload{}
 		}
 	}
-	return ""
+	return sessionMetaPayload{}
 }
 
 func walkRollouts(home string) []string {
@@ -1279,6 +1400,7 @@ func readSelectiveRecord(reader *bufio.Reader, maxRelevant int) (record []byte, 
 func interestingProbe(probe []byte) bool {
 	return bytes.Contains(probe, []byte(`"session_meta"`)) ||
 		bytes.Contains(probe, []byte(`"turn_context"`)) ||
+		bytes.Contains(probe, []byte(`"thread_settings_applied"`)) ||
 		bytes.Contains(probe, []byte(`"task_started"`)) ||
 		bytes.Contains(probe, []byte(`"token_usage_record"`)) ||
 		bytes.Contains(probe, []byte(`"token_count"`))

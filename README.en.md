@@ -176,18 +176,21 @@ The Codex state database is used only to discover rollout paths and enrich title
 
 - The first `session_meta` fixes the owner session of a physical JSONL file; a copied parent `session_meta` cannot overwrite it.
 - Copied parent history in a fork establishes a baseline without counting as new child usage. The scanner supports parent metadata before or after the copied history, and single-metadata formats, using the evidence available in each format to identify the child's start.
+- When a fork references parent history, the first snapshot can establish a baseline if both the cumulative and previous request vectors match the parent at the referenced byte and record boundaries. On upgrade, matching duplicate rows are retained as replays and excluded from totals.
 - Session counters retain a high-water mark; turn counters persist per-turn progress and deduplicate stable snapshot identities, counting only new usage after a restart or a copied file resumed mid-turn. A pre-upgrade session in a newly restored physical file requests a rebuild when old identities cannot safely prove the replay boundary.
 - If a same-total snapshot corrects Cached Input, Cache Write, Reasoning, or another category, the original event is corrected instead of treating the snapshot as a duplicate.
 
 ### File and calendar stability
 
-Every scan unions paths from the state database with `sessions/` and `archived_sessions/`, so a missing state row cannot hide a JSONL file. Ordinary Windows paths and `\\?\` extended paths normalize to one file. Incremental scans ignore log modification times and compare the saved hash of up to the first 4 KiB. A same-size edit beyond that prefix may go undetected. Truncation, a changed prefix, a newly completed fork-replay boundary, or a parser upgrade preserves the current statistics and requests a rebuild. Derived indexes are cleared only after confirmation in the Dashboard or an explicit `codex-usage scan --rebuild`, then rebuilt from the JSONL files that still exist. Data from deleted JSONL files may no longer be recoverable at that point.
+Every scan unions paths from the state database with `sessions/` and `archived_sessions/`, so a missing state row cannot hide a JSONL file. Ordinary Windows paths and `\\?\` extended paths normalize to one file. Incremental scans ignore log modification times and compare the saved hash of up to the first 4 KiB. A same-size edit beyond that prefix may go undetected. If a file changes and its history cannot be verified, the scanner keeps its ledger entries and continues scanning other files and updating service modes. For repacked archives or a unique replacement path associated with an old warning, an in-memory replay verifies ownership, event identities, timestamps and token counts before clearing the warning.
+
+The Dashboard distinguishes skipped files from older warnings. Counts reflect repeated observations. Before approving a rebuild or running `codex-usage scan --rebuild`, back up the ledger and check that source logs are available. A scan failure rolls back the rebuild. A successful rebuild can omit history from deleted files.
 
 An IANA accounting time zone is persisted in the database and shown in the footer. All processes and remote browsers use it. When v2.6 first opens a database without a saved zone, it uses `CODEX_USAGE_TIMEZONE` (for example, `Asia/Shanghai`) or detects the host zone if unset. Later system or process time-zone changes do not override the saved value. Upgrades preserve existing calendar labels; new events use the saved accounting zone. Hours use actual UTC start instants, keeping repeated DST hours distinct and allowing 23- or 25-hour days. Unverifiable cumulative boundaries, malformed records, invalid timestamps, and pending rebuilds remain visible. Stale file-rewrite or truncation warnings are removed after a later scan proves that the path has recovered.
 
 Events, modes, counter progress and file offsets commit atomically per file. Database failures roll back and retry; incomplete JSONL tails, including prefixes before the type field, remain unconsumed.
 
-**Upgrades do not automatically recalculate old history.** See [the v2.6 accounting contract](docs/accounting-v2.6.md) for history preservation, accounting rules, and regression coverage.
+Upgrades use retained logs to fill in service modes, correct request models and identify verified fork replays while preserving the original usage data. See [the v2.6 accounting contract](docs/accounting-v2.6.md) for history preservation, accounting rules, and regression coverage.
 
 ### Local service
 
@@ -205,7 +208,7 @@ Display settings in the header use a more comfortable type scale by default and 
 
 ### API-equivalent cost
 
-The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. GPT-6.3 Astra uses the 2× Fast factor and does not support Ultrafast. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification requires evidence for the same turn. Unconfirmed usage is provisionally regular. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
+The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. GPT-6.3 Astra uses the 2× Fast factor and does not support Ultrafast. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification uses explicit turn evidence or settings applied in the same thread. The overview shows mode coverage. Unconfirmed usage counts as regular and has a separate filter. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
 
 The estimator streams the normalized events that already passed source de-duplication and attribution filtering. It runs at query time, writes no cost data to SQLite, and leaves existing token totals unchanged. Arithmetic uses fixed-point nano-USD. Cached Input and Cache Write are removed from regular Input, and Reasoning is already included in Output, so neither is charged twice.
 

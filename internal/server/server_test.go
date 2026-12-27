@@ -505,3 +505,63 @@ func TestExportReportsFailedRead(t *testing.T) {
 		}
 	}
 }
+
+func TestPartialRescanReportsProgressAndClearsAfterRecovery(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "usage.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Server{Store: st, Scanner: &usage.Scanner{Store: st}, Homes: func() ([]string, error) { return []string{home}, nil }}
+	path := filepath.Join(dir, "first.jsonl")
+	body := `{"type":"session_meta","payload":{"id":"original"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Scanner.Scan(context.Background(), []string{home}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "next.jsonl"), []byte(strings.Replace(body, "original", "other", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	s.handleRescan(response, httptest.NewRequest("POST", "/api/v1/rescan", strings.NewReader(`{"rebuild":false}`)))
+	var conflict struct {
+		Rebuild bool             `json:"rebuild_required"`
+		Result  usage.ScanResult `json:"result"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &conflict); err != nil || response.Code != http.StatusConflict || !conflict.Rebuild || conflict.Result.Files != 2 || conflict.Result.BlockedFiles != 1 {
+		t.Fatalf("rescan: %d %+v %v", response.Code, conflict, err)
+	}
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		s.handleWarnings(w, httptest.NewRequest("GET", "/api/v1/warnings", nil))
+		var list struct {
+			Items []model.Warning `json:"items"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if len(list.Items) != 1 || list.Items[0].FileState != "blocked" {
+				t.Fatalf("missing blocked file: %+v", list)
+			}
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Scanner.Scan(context.Background(), []string{home}, false); err != nil {
+				t.Fatal(err)
+			}
+		} else if len(list.Items) != 0 || s.Scanner.LastAttempt().BlockedFiles != 0 || s.Scanner.LastAttempt().Failed {
+			t.Fatal("unresolved after successful rescan")
+		}
+	}
+}

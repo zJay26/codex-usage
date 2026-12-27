@@ -38,6 +38,10 @@ func (s *Store) beginWrite(ctx context.Context) (database, func() error, func(),
 // classification corrections, turn modes, progress and file offsets commit as
 // one unit. A failed file can be retried without losing or duplicating usage.
 func (s *Store) Ingest(ctx context.Context, fn func(*Store) error) error {
+	// 显式重建期间所有文件共用同一事务，任一文件失败都由外层整体回滚。
+	if s.tx != nil {
+		return fn(s)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

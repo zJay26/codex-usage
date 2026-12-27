@@ -157,6 +157,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"pricing_revision": fmt.Sprintf("%x", sha256.Sum256(encoded)),
 		"url":              s.URL(),
 		"scanning":         s.scanning.Load() || s.Scanner.Busy(),
+		"last_attempt":     s.Scanner.LastAttempt(),
+		"scan_progress":    s.Scanner.Progress(),
 		"status":           status,
 		"configured_homes": homes,
 		"privacy": map[string]any{
@@ -278,6 +280,17 @@ func (s *Server) handleWarnings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	attempt := s.Scanner.LastAttempt()
+	for i := range items {
+		switch items[i].Kind {
+		case "rollout_rewritten", "rollout_truncated", "rollout_zstd", "rollout_scan", "rollout_stat", "counter_scope_replay", "fork_replay_detected":
+			if attempt.Blocked(items[i].Path) {
+				items[i].FileState = "blocked"
+			} else if attempt != nil && (!attempt.Failed || attempt.BlockedFiles > 0) {
+				items[i].FileState = "history"
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -482,7 +495,8 @@ func (s *Server) handleRescan(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &rebuildErr) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error": err.Error(), "rebuild_required": true,
-				"kind": rebuildErr.Kind, "path": rebuildErr.Path, "detail": rebuildErr.Detail,
+				"result": result,
+				"kind":   rebuildErr.Kind, "path": rebuildErr.Path, "detail": rebuildErr.Detail,
 			})
 			return
 		}

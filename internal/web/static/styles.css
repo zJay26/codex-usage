@@ -608,6 +608,11 @@ select:focus, input:focus { border-color: var(--teal); box-shadow: 0 0 0 3px col
 .warning-row details { grid-column: 2; color: var(--text-soft); font-size: var(--type-caption); }
 .warning-row details summary { cursor: pointer; color: var(--text-faint); }
 .warning-row details p { grid-column: auto; margin-top: 6px; overflow-wrap: anywhere; font-family: var(--mono); line-height: 1.5; }
+.warning-row .warning-file { overflow-wrap: anywhere; font-size: var(--type-caption); }
+@media (max-width: 600px) {
+  .warning-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .warning-row .warning-file, .warning-row details { grid-column: 1; }
+}
 .toast { position: fixed; z-index: 100; right: 22px; bottom: 22px; max-width: min(420px, calc(100% - 28px)); padding: 12px 15px; border: 1px solid var(--line-strong); border-radius: 10px; color: var(--text); background: var(--surface-raised); box-shadow: var(--shadow-small); font-size: var(--type-ui); }
 .toast.error { border-color: color-mix(in srgb, var(--coral) 52%, var(--line)); }
 .spin { display: inline-block; animation: spin 800ms linear infinite; }
@@ -750,6 +755,9 @@ select:focus, input:focus { border-color: var(--teal); box-shadow: 0 0 0 3px col
 
 .mode-token-breakdown { margin: 10px 0 6px; color: var(--text-soft); font-size: .8rem; line-height: 1.7; font-variant-numeric: tabular-nums; }
 .mode-token-breakdown b, .mode-detail b { font-weight: inherit; }
+.mode-unknown { color: var(--copper); }
+.mode-coverage:not([hidden]) { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--text-soft); font-size: var(--type-caption); }
+.mode-coverage .text-button { padding: 0; font-size: inherit; }
 
 /* Task hierarchy uses the existing ledger typography and surfaces. */
 .session-view-switch {display:flex;gap:4px;border:1px solid var(--line);border-radius:8px;padding:3px;}

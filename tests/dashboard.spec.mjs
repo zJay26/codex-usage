@@ -731,7 +731,8 @@ test("Fast tokens, mode filters, weighted costs and responsive presentation agre
   await expect(page.locator("#overviewCacheHitRate")).toHaveText("16.67%");
   await expect(page.locator("#overviewCacheHitRate")).toHaveAttribute("title", /20 ÷ 120/);
   await expect(page.locator("#overviewTokenModes")).toHaveText(/100.*Fast 60/);
-  await expect(page.locator("#overviewUnknown, .mode-unknown, .mode-cost-details")).toHaveCount(0);
+  await expect(page.locator("#overviewTokenModes .mode-unknown")).toContainText("未确认 100");
+  await expect(page.locator("#modeCoverageLabel")).toContainText("37.5%");
   await expect(page.locator("#overviewCostNote")).toContainText("2026");
   const report = await (await page.request.get(`${baseURL}/api/v1/cost-estimate?cost_basis=codex_fast_weighted`)).json();
   expect(Number(report.summary.fast_mode_usd)).toBeCloseTo(.0008,9);
@@ -754,7 +755,12 @@ test("Fast tokens, mode filters, weighted costs and responsive presentation agre
   await expect(page.locator("#dayCacheHitRate")).toHaveText("11.11%");
   await page.screenshot({path:testInfo.outputPath("fast-calendar.png"),fullPage:true});
   await page.locator('.primary-nav [data-view="overview"]').click();
+  await page.locator("#overviewUnknown").click();
+  await expect(page.locator("#overviewTotal")).toHaveText("100");
+  await expect(page.locator("#modeCoverageLabel")).toContainText("0.0%");
+  await expect(page.locator("#overviewUnknown")).toBeHidden();
   await page.locator("#filterButton").click();
+  await expect(page.locator("#filterMode")).toHaveValue("unknown");
   await page.locator("#filterMode").selectOption("regular");
   await page.locator("#applyFilters").click();
   await expect(page.locator("#overviewTotal")).toHaveText("100");
@@ -764,6 +770,8 @@ test("Fast tokens, mode filters, weighted costs and responsive presentation agre
   await page.locator("#filterMode").selectOption("fast");
   await page.locator("#applyFilters").click();
   await expect(page.locator("#overviewCacheHitRate")).toHaveText("0.00%");
+  await expect(page.locator("#modeCoverageLabel")).toContainText("100.0%");
+  await expect(page.locator("#overviewTokenModes .mode-unknown")).toHaveCount(0);
   expect((await (await page.request.get(`${baseURL}/api/v1/export?mode=fast`)).json()).every(row=>row.service_mode==="fast"&&!row.mode_assumed)).toBeTruthy();
   expect(errors).toEqual([]);
 });
@@ -1051,4 +1059,29 @@ test("update settings recover after a failed status read or rejected install", a
   await expect(page.locator("#toast")).toContainText("version changed");
   await expect(page.locator("#installUpdate")).toBeEnabled();
   expect(errors).toEqual([]);
+});
+
+test("a partial scan separates blocked files from old records", async ({page}) => {
+  await page.route("**/api/v1/status", async route => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.status.warning_count = 2;
+    payload.last_attempt = {failed:true,blocked_files:1,files:12};
+    await route.fulfill({response,json:payload});
+  });
+  await page.route("**/api/v1/warnings?*", route => route.fulfill({json:{items:[
+    {kind:"rollout_rewritten",file_state:"blocked",occurrences:23,path:"/sample/current.jsonl.zst",detail:"New data"},
+    {kind:"rollout_rewritten",file_state:"history",occurrences:3,path:"/sample/old.jsonl",detail:"Old data"}
+  ]}}));
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(dashboardURL,{waitUntil:"networkidle"});
+  await expect(page.locator("#sourceDot")).toHaveClass(/warn/);
+  await expect(page.locator("#sourceStatus")).toHaveText("部分日志未完成扫描");
+  await expect(page.locator("#coverageText")).toContainText("已跳过 1 个异常文件");
+  await page.locator("#warningButton").click();
+  await expect(page.locator("#warningList .warning-file")).toHaveText(["本轮已跳过 · current.jsonl.zst","历史记录，本轮未触发 · old.jsonl"]);
+  await expect(page.locator("#warningList time").first()).toContainText("扫描发现 23 次");
+  await page.locator("#warningList summary").first().click();
+  await expect(page.locator("#warningList details").first()).toContainText("/sample/current.jsonl.zst");
+  expect(await page.locator("#warningsDialog").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
 });

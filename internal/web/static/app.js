@@ -438,8 +438,11 @@ function modeText(row = {}) {
 }
 function modeDetail(row = {}, compact = false) {
   const m = modesFor(row);
+  const unknown = usageTotal(m.unknown);
   const fast = `<span class="mode-fast">${acceleratedText(row)}</span>`;
-  return compact ? fast : `<span>${t("mode.regular")} ${formatToken(usageTotal(m.regular))}</span> / ${fast}`;
+  const note = unknown ? `<span class="mode-unknown" title="${escapeHTML(t("mode.unknownNote", { tokens: fullToken(unknown) }))}">${t("mode.unknownShort", { tokens: formatToken(unknown) })}</span>` : "";
+  const regular = unknown ? t("mode.regularAssumed") : t("mode.regular");
+  return compact ? fast + note : `<span>${regular} ${formatToken(usageTotal(m.regular))}</span> / ${fast}${note ? ` · ${note}` : ""}`;
 }
 function costRulesDate(report = {}) {
   const date = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "")
@@ -497,7 +500,7 @@ function renderQualityBanner() {
   const banner = $("#coverageBanner");
   const notes = [...new Set([...state.statusQualityNotes, ...state.dataQualityNotes].filter(Boolean))];
   banner.classList.toggle("hidden", notes.length === 0);
-  $("#coverageText").textContent = notes.join("；");
+  $("#coverageText").textContent = notes.join(" · ");
 }
 
 async function loadStatus() {
@@ -523,18 +526,37 @@ async function loadStatus() {
   const machine = status.machine || {};
   const machineName = machine.label || machine.hostname || t("common.localMachine");
   $("#machineLabel").textContent = machineName;
-  $("#machinePill").title = t("dynamic.machineAria", { machine: machineName });
   $("#machinePill").setAttribute("aria-label", t("dynamic.machineAria", { machine: machineName }));
   $("#machineId").textContent = shortId(machine.id || "");
   $("#machineId").title = machine.id || "";
   $("#lastScan").textContent = localTime(status.last_scan);
-  $("#sourceStatus").textContent = t("dynamic.jsonlOnly");
-  $("#sourceDot").className = "status-dot live";
+  const attempt = payload.last_attempt;
+  const skipped = Number(attempt?.blocked_files || 0);
+  const unhealthy = skipped > 0 || attempt?.failed;
+  const source = skipped ? "scan.partial" : attempt?.failed ? "scan.failed" : payload.scanning ? "scan.running" : "dynamic.jsonlOnly";
+  const files = payload.scan_progress;
+  const remaining = files && t("scan.remaining", {
+    count: i18n.formatNumber(Math.max(0, files.total - files.checked)),
+    total: i18n.formatNumber(files.total)
+  });
+  const scanState = remaining ? (files.homes > 1 ? `${files.home}/${files.homes} · ${remaining}` : remaining) : t(source);
+  $("#sourceStatus").textContent = scanState;
+  $("#machinePill").title = `${machineName} · ${scanState}`;
+  $("#sourceDot").className = "status-dot " + (unhealthy || status.warning_count ? "warn" : payload.scanning || !status.last_scan ? "neutral" : "live");
+  const progress = status.mode_backfill || [];
+  const modeStatus = progress.some(p => p.state === "unavailable") ? "mode.unavailable" :
+    progress.some(p => p.state !== "complete" || p.last_id < p.target_id) ? "mode.backfill" :
+    progress.length ? "mode.checked" : "mode.jsonlOnly";
+  $("#modeProgress").textContent = t(modeStatus);
   $("#versionLabel").textContent = `v${payload.version || "—"}`;
   $("#scanButton").disabled = Boolean(payload.scanning);
   $(".scan-icon").classList.toggle("spin", Boolean(payload.scanning));
 
   const notes = [];
+  if (unhealthy) {
+    notes.push(skipped ? t("scan.skipped", { count: i18n.formatNumber(skipped) }) : t("scan.failed"));
+    if (status.last_scan) notes.push(`${t("provenance.lastScan")} ${localTime(status.last_scan)}`);
+  }
   if (status.accounting_upgrade_note) notes.push(t("accounting.upgradeNote"));
   if (status.warning_count) notes.push(t("dynamic.warningCount", { count: i18n.formatNumber(status.warning_count) }));
   for (const home of status.codex_homes || []) {
@@ -1049,6 +1071,14 @@ function renderOverviewSummary(summary) {
   totalNode.classList.remove("loading");
   const usage = summary.usage || emptyUsage();
   $("#overviewTokenModes").innerHTML = modeDetail(summary);
+  const unknown = usageTotal(modesFor(summary).unknown);
+  $("#modeCoverage").hidden = !total;
+  const share = total ? (total - unknown) / total : 0;
+  $("#modeCoverageLabel").textContent = t("mode.coverage", { share: unknown && share >= 0.9995 ? ">99.9%" : formatPercent(share) });
+  const filterUnknown = $("#overviewUnknown");
+  filterUnknown.hidden = !unknown || state.filters.mode === "unknown";
+  filterUnknown.textContent = t("mode.showUnknown");
+  filterUnknown.title = t("mode.unknownNote", { tokens: fullToken(unknown) });
   $("#overviewTokenBreakdown").innerHTML = tokenMetrics(usage).map(({ key, label, text, title }) =>
     `<span>${escapeHTML(label)}<b id="overview${key}" title="${escapeHTML(title)}">${text}</b></span>`
   ).join("");
@@ -1631,7 +1661,10 @@ async function loadWarnings() {
       const period = occurrences > 1 ? t("warning.firstSeenMany", { time: localTime(firstSeen), count: fullToken(occurrences) }) : t("warning.firstSeen");
       const key = `warning.${item.kind}`;
       const label = t(key) === key ? item.kind : t(key);
-      return `<article class="warning-row"><time>${escapeHTML(t("warning.recent", { time: localTime(item.created_at) }))}<small>${escapeHTML(period)}</small></time><code title="${escapeHTML(item.kind)}">${escapeHTML(label)}</code><details><summary>${escapeHTML(t("warning.raw"))}</summary><p title="${escapeHTML(item.path || "")}">${escapeHTML(item.detail)}</p></details></article>`;
+      const fileState = ["blocked","history"].includes(item.file_state) ? item.file_state : "";
+      const filename = (item.path || "").split(/[\\/]/).pop().replace(/[\da-f]{8}-[\da-f-]{22}([\da-f]{6})/ig, "…$1");
+      const fileInfo = fileState ? `<p class="warning-file">${escapeHTML(t("warning." + fileState))} · ${escapeHTML(filename)}</p>` : "";
+      return `<article class="warning-row${fileState === "history" ? " informational" : ""}"><time>${escapeHTML(t("warning.recent", { time: localTime(item.created_at) }))}<small>${escapeHTML(period)}</small></time><code title="${escapeHTML(item.kind)}">${escapeHTML(label)}</code>${fileInfo}<details><summary>${escapeHTML(t("warning.raw"))}</summary><p>${escapeHTML(item.detail)}</p>${item.path ? `<p>${escapeHTML(item.path)}</p>` : ""}</details></article>`;
     }).join("") : `<div class="empty-state">${escapeHTML(t("warning.none"))}</div>`;
   } catch (error) {
     container.innerHTML = `<div class="empty-state">${escapeHTML(error.message)}</div>`;
@@ -1963,6 +1996,12 @@ function setupEvents() {
       if (!rebuild && error.payload?.rebuild_required) {
         $("#rebuildDetail").textContent = error.payload.detail || error.message;
         openDialog($("#rebuildDialog"));
+        if (error.payload.result) {
+          invalidateDataCache();
+          state.filterOptions = null;
+          await loadStatus();
+          await loadCurrentView();
+        }
       } else {
         toast(error.message, true);
       }

@@ -83,6 +83,10 @@ type FileCursor struct {
 // from the context turn, which may change before the next token snapshot.
 // LastTokenUsage belongs to the same snapshot as the cursor's cumulative usage.
 type AccountingState struct {
+	ForkBaseChecked bool `json:"fork_base_checked,omitempty"`
+	// 仅属于当前文件的读取位置，不能从会话的累计用量继承。
+	AppliedTier    string           `json:"applied_tier,omitempty"`
+	PendingTurnID  string           `json:"pending_turn_id,omitempty"`
 	LegacyHistory  bool             `json:"legacy_history,omitempty"`
 	Scope          string           `json:"scope,omitempty"`
 	LastTurnID     string           `json:"last_turn_id,omitempty"`
@@ -589,12 +593,14 @@ func (s *Store) InsertEvent(ctx context.Context, event model.UsageEvent, originP
 		event.MachineID = s.machine.ID
 	}
 	event.ServiceMode = event.ServiceMode.Normalized()
-	if event.ModeSource == "unavailable" {
+	if event.ModeSource == "unavailable" || event.ModeSource == "jsonl_thread_settings" {
 		m, err := s.ModeForTurn(ctx, event.CodexHome, event.SessionID, event.TurnID)
 		if err != nil {
 			return false, err
 		}
-		event.ServiceMode = m
+		if modeRank(m.ModeSource) > modeRank(event.ModeSource) {
+			event.ServiceMode = m
+		}
 	}
 	event.Usage = event.Usage.Compatible()
 	if !event.Timestamp.IsZero() {
@@ -956,11 +962,11 @@ func (s *Store) PutSessionProgress(ctx context.Context, sessionID string, segmen
 }
 
 func (s *Store) ResetHistorical(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, commit, rollback, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollback()
 	for _, stmt := range []string{
 		`DELETE FROM usage_events`,
 		`DELETE FROM response_records`,
@@ -971,6 +977,8 @@ func (s *Store) ResetHistorical(ctx context.Context) error {
 		`DELETE FROM warnings`,
 		`DELETE FROM meta WHERE key IN ('historical_rebuild_required','accounting_upgrade_note')`,
 		`DELETE FROM mode_file_backfills`,
+		`DELETE FROM turn_service_modes WHERE mode_source GLOB 'jsonl_*'`,
+		`DELETE FROM diagnostic_cursors`,
 		`DELETE FROM relationship_backfills`,
 		`DROP TABLE IF EXISTS otel_series`,
 		`DROP TABLE IF EXISTS otel_coverage`,
@@ -979,10 +987,7 @@ func (s *Store) ResetHistorical(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return commit()
 }
 
 // HistoricalRebuildReason reports a pending parser migration without changing
@@ -1041,7 +1046,7 @@ func (s *Store) Warnings(ctx context.Context, limit int) ([]model.Warning, error
 // or malformed-record warnings that may still describe an accounting gap.
 func (s *Store) ClearResolvedFileWarnings(ctx context.Context, path string) error {
 	_, err := s.writer().ExecContext(ctx, `DELETE FROM warnings
-		WHERE path=? AND kind IN ('rollout_rewritten','rollout_truncated','rollout_zstd')`, path)
+		WHERE path=? AND kind IN ('rollout_rewritten','rollout_truncated','rollout_zstd','rollout_scan','rollout_stat','fork_replay_detected','counter_scope_replay')`, path)
 	return err
 }
 

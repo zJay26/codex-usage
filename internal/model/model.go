@@ -140,6 +140,7 @@ type Machine struct {
 }
 
 type Warning struct {
+	FileState   string    `json:"file_state,omitempty"`
 	ID          int64     `json:"id"`
 	CreatedAt   time.Time `json:"created_at"`
 	FirstSeen   time.Time `json:"first_seen"`
