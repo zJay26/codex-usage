@@ -4,13 +4,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
-	CatalogAsOf = "2026-12-18"
-	Currency    = "USD"
-	Basis       = "current_standard_api_text_token_prices"
+	Currency = "USD"
+	Basis    = "current_standard_api_text_token_prices"
 )
 
 type Override struct {
@@ -21,16 +19,28 @@ type Override struct {
 	OutputUSDPerMillion          string `json:"output_usd_per_million,omitempty"`
 }
 
+type LongContextRate struct {
+	AboveInputTokens             int64  `json:"above_input_tokens"`
+	InputUSDPerMillion           string `json:"input_usd_per_million"`
+	CachedInputUSDPerMillion     string `json:"cached_input_usd_per_million"`
+	CacheWriteInputUSDPerMillion string `json:"cache_write_input_usd_per_million"`
+	OutputUSDPerMillion          string `json:"output_usd_per_million"`
+}
+
 type CatalogEntry struct {
-	Model                        string   `json:"model"`
-	DisplayName                  string   `json:"display_name"`
-	Aliases                      []string `json:"aliases,omitempty"`
-	SnapshotPatterns             []string `json:"snapshot_patterns,omitempty"`
-	InputUSDPerMillion           string   `json:"input_usd_per_million"`
-	CachedInputUSDPerMillion     string   `json:"cached_input_usd_per_million"`
-	CacheWriteInputUSDPerMillion string   `json:"cache_write_input_usd_per_million,omitempty"`
-	OutputUSDPerMillion          string   `json:"output_usd_per_million"`
-	Source                       string   `json:"source"`
+	EffectiveFrom                string           `json:"effective_from"`
+	FastMultiplier               float64          `json:"fast_multiplier,omitempty"`
+	UltrafastMultiplier          float64          `json:"ultrafast_multiplier,omitempty"`
+	LongContext                  *LongContextRate `json:"long_context,omitempty"`
+	Model                        string           `json:"model"`
+	DisplayName                  string           `json:"display_name"`
+	Aliases                      []string         `json:"aliases,omitempty"`
+	SnapshotPatterns             []string         `json:"snapshot_patterns,omitempty"`
+	InputUSDPerMillion           string           `json:"input_usd_per_million"`
+	CachedInputUSDPerMillion     string           `json:"cached_input_usd_per_million"`
+	CacheWriteInputUSDPerMillion string           `json:"cache_write_input_usd_per_million,omitempty"`
+	OutputUSDPerMillion          string           `json:"output_usd_per_million"`
+	Source                       string           `json:"source"`
 }
 
 type ResolvedRate struct {
@@ -44,120 +54,14 @@ type ResolvedRate struct {
 	OutputNanoPerToken     int64
 }
 
-var builtInCatalog = []CatalogEntry{
-	{
-		// Local accounting policy, not a published API model price. Keep exact
-		// matching and allow explicit overrides from older installations.
-		Model: "codex-auto-review", DisplayName: "Codex Auto-review",
-		InputUSDPerMillion: "0.00", CachedInputUSDPerMillion: "0.00",
-		CacheWriteInputUSDPerMillion: "0.00", OutputUSDPerMillion: "0.00",
-	},
-	{
-		Model: "gpt-6.3-astra", DisplayName: "GPT-6.3 Astra",
-		SnapshotPatterns:   []string{"gpt-6.3-astra-YYYY-MM-DD"},
-		InputUSDPerMillion: "8.00", CachedInputUSDPerMillion: "0.40",
-		CacheWriteInputUSDPerMillion: "10.00", OutputUSDPerMillion: "40.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
-	},
-	{
-		Model: "gpt-6.2-astra", DisplayName: "GPT-6.2 Astra",
-		SnapshotPatterns:   []string{"gpt-6.2-astra-YYYY-MM-DD"},
-		InputUSDPerMillion: "8.00", CachedInputUSDPerMillion: "0.40",
-		CacheWriteInputUSDPerMillion: "10.00", OutputUSDPerMillion: "40.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
-	},
-	{
-		Model: "gpt-6.2-sol", DisplayName: "GPT-6.2 Sol",
-		SnapshotPatterns:   []string{"gpt-6.2-sol-YYYY-MM-DD"},
-		InputUSDPerMillion: "2.00", CachedInputUSDPerMillion: "0.10",
-		CacheWriteInputUSDPerMillion: "2.50", OutputUSDPerMillion: "10.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
-	},
-	{
-		Model: "gpt-6.1-sol", DisplayName: "GPT-6.1 Sol",
-		SnapshotPatterns:   []string{"gpt-6.1-sol-YYYY-MM-DD"},
-		InputUSDPerMillion: "2.00", CachedInputUSDPerMillion: "0.10",
-		CacheWriteInputUSDPerMillion: "2.50", OutputUSDPerMillion: "10.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-	},
-	{
-		Model: "gpt-6-astra", DisplayName: "GPT-6 Astra",
-		SnapshotPatterns:   []string{"gpt-6-astra-YYYY-MM-DD"},
-		InputUSDPerMillion: "10.00", CachedInputUSDPerMillion: "1.00",
-		CacheWriteInputUSDPerMillion: "12.50", OutputUSDPerMillion: "50.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-6-astra",
-	},
-	{
-		Model: "gpt-6-sol", DisplayName: "GPT-6 Sol",
-		SnapshotPatterns:   []string{"gpt-6-sol-YYYY-MM-DD"},
-		InputUSDPerMillion: "2.00", CachedInputUSDPerMillion: "0.20",
-		CacheWriteInputUSDPerMillion: "2.50", OutputUSDPerMillion: "10.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-6-sol",
-	},
-	{
-		Model: "gpt-6-luna", DisplayName: "GPT-6 Luna",
-		SnapshotPatterns:   []string{"gpt-6-luna-YYYY-MM-DD"},
-		InputUSDPerMillion: "0.10", CachedInputUSDPerMillion: "0.01",
-		CacheWriteInputUSDPerMillion: "0.125", OutputUSDPerMillion: "0.50",
-		Source: "https://developers.openai.com/api/docs/models/gpt-6-luna",
-	},
-	{
-		Model: "gpt-5.6-sol", DisplayName: "GPT-5.6 Sol", Aliases: []string{"gpt-5.6"},
-		SnapshotPatterns:   []string{"gpt-5.6-sol-YYYY-MM-DD", "gpt-5.6-YYYY-MM-DD"},
-		InputUSDPerMillion: "5.00", CachedInputUSDPerMillion: "0.50",
-		CacheWriteInputUSDPerMillion: "6.25", OutputUSDPerMillion: "30.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-	},
-	{
-		Model: "gpt-5.6-terra", DisplayName: "GPT-5.6 Terra",
-		SnapshotPatterns:   []string{"gpt-5.6-terra-YYYY-MM-DD"},
-		InputUSDPerMillion: "2.00", CachedInputUSDPerMillion: "0.20",
-		CacheWriteInputUSDPerMillion: "2.50", OutputUSDPerMillion: "12.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
-	},
-	{
-		Model: "gpt-5.6-luna", DisplayName: "GPT-5.6 Luna",
-		SnapshotPatterns:   []string{"gpt-5.6-luna-YYYY-MM-DD"},
-		InputUSDPerMillion: "0.20", CachedInputUSDPerMillion: "0.02",
-		CacheWriteInputUSDPerMillion: "0.25", OutputUSDPerMillion: "1.20",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
-	},
-	{
-		Model: "gpt-5.5", DisplayName: "GPT-5.5",
-		SnapshotPatterns:   []string{"gpt-5.5-YYYY-MM-DD"},
-		InputUSDPerMillion: "5.00", CachedInputUSDPerMillion: "0.50", OutputUSDPerMillion: "30.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.5",
-	},
-	{
-		Model: "gpt-5.4-mini", DisplayName: "GPT-5.4 mini",
-		SnapshotPatterns:   []string{"gpt-5.4-mini-YYYY-MM-DD"},
-		InputUSDPerMillion: "0.75", CachedInputUSDPerMillion: "0.075", OutputUSDPerMillion: "4.50",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
-	},
-	{
-		Model: "gpt-5.4", DisplayName: "GPT-5.4",
-		SnapshotPatterns:   []string{"gpt-5.4-YYYY-MM-DD"},
-		InputUSDPerMillion: "2.50", CachedInputUSDPerMillion: "0.25", OutputUSDPerMillion: "15.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.4",
-	},
-	{
-		Model: "gpt-5.3-codex", DisplayName: "GPT-5.3-Codex",
-		SnapshotPatterns:   []string{"gpt-5.3-codex-YYYY-MM-DD"},
-		InputUSDPerMillion: "1.75", CachedInputUSDPerMillion: "0.175", OutputUSDPerMillion: "14.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.3-codex",
-	},
-	{
-		Model: "gpt-5.2-codex", DisplayName: "GPT-5.2-Codex",
-		SnapshotPatterns:   []string{"gpt-5.2-codex-YYYY-MM-DD"},
-		InputUSDPerMillion: "1.75", CachedInputUSDPerMillion: "0.175", OutputUSDPerMillion: "14.00",
-		Source: "https://developers.openai.com/api/docs/models/gpt-5.2-codex",
-	},
-}
-
 func Catalog() []CatalogEntry {
-	out := make([]CatalogEntry, len(builtInCatalog))
-	copy(out, builtInCatalog)
+	out := make([]CatalogEntry, len(book.Catalog))
+	copy(out, book.Catalog)
 	for i := range out {
+		if out[i].LongContext != nil {
+			long := *out[i].LongContext
+			out[i].LongContext = &long
+		}
 		out[i].Aliases = append([]string(nil), out[i].Aliases...)
 		out[i].SnapshotPatterns = append([]string(nil), out[i].SnapshotPatterns...)
 	}
@@ -214,63 +118,47 @@ func NormalizeOverrides(input map[string]Override) (map[string]Override, error) 
 	return out, nil
 }
 
+// Resolve returns an independent copy, including the optional cache-write rate.
 func Resolve(model string, overrides map[string]Override) (ResolvedRate, bool, error) {
+	rate, found, err := resolve(model, overrides)
+	if rate.CacheWriteNanoPerToken != nil {
+		write := *rate.CacheWriteNanoPerToken
+		rate.CacheWriteNanoPerToken = &write
+	}
+	return rate, found, err
+}
+
+// resolve uses immutable, precompiled prices on the ingestion and query hot paths.
+func resolve(model string, overrides map[string]Override) (ResolvedRate, bool, error) {
 	requested := strings.ToLower(strings.TrimSpace(model))
-	if override, ok := overrides[requested]; ok {
-		if override.AliasOf != "" {
-			entry, found := resolveBuiltIn(override.AliasOf)
-			if !found {
-				return ResolvedRate{}, false, fmt.Errorf("alias_of %q 不再存在", override.AliasOf)
-			}
-			rate, err := resolvedFromEntry(requested, entry)
-			rate.Custom = true
+	name := requested
+	override, custom := overrides[requested]
+	if custom {
+		if override.AliasOf == "" {
+			rate, err := resolvedFromOverride(requested, override)
 			return rate, true, err
 		}
-		rate, err := resolvedFromOverride(requested, override)
-		return rate, true, err
+		name = strings.ToLower(strings.TrimSpace(override.AliasOf))
 	}
-	entry, ok := resolveBuiltIn(requested)
-	if !ok {
+	item := book.lookup(name)
+	if item == nil {
+		if custom {
+			return ResolvedRate{}, false, fmt.Errorf("alias_of %q 不再存在", override.AliasOf)
+		}
 		return ResolvedRate{}, false, nil
 	}
-	rate, err := resolvedFromEntry(requested, entry)
-	return rate, true, err
+	rate := item.base
+	rate.RequestedModel = requested
+	rate.Custom = custom
+	return rate, true, nil
 }
 
 func resolveBuiltIn(model string) (CatalogEntry, bool) {
-	model = strings.ToLower(strings.TrimSpace(model))
-	for _, entry := range builtInCatalog {
-		if len(entry.SnapshotPatterns) == 0 {
-			if model == entry.Model {
-				return entry, true
-			}
-			continue
-		}
-		if modelMatches(model, entry.Model) {
-			return entry, true
-		}
-		for _, alias := range entry.Aliases {
-			if modelMatches(model, alias) {
-				return entry, true
-			}
-		}
+	item := book.lookup(strings.ToLower(strings.TrimSpace(model)))
+	if item == nil {
+		return CatalogEntry{}, false
 	}
-	return CatalogEntry{}, false
-}
-
-func modelMatches(model, base string) bool {
-	if model == base {
-		return true
-	}
-	if !strings.HasPrefix(model, base+"-") {
-		return false
-	}
-	suffix := strings.TrimPrefix(model, base+"-")
-	if len(suffix) != len("2006-01-02") || suffix[4] != '-' || suffix[7] != '-' {
-		return false
-	}
-	_, err := time.Parse("2006-01-02", suffix)
-	return err == nil
+	return *item.entry, true
 }
 
 func resolvedFromEntry(requested string, entry CatalogEntry) (ResolvedRate, error) {
@@ -303,31 +191,13 @@ func resolvedFromEntry(requested string, entry CatalogEntry) (ResolvedRate, erro
 }
 
 func resolvedFromOverride(model string, override Override) (ResolvedRate, error) {
-	input, err := parseUSDPerMillion(override.InputUSDPerMillion)
-	if err != nil {
-		return ResolvedRate{}, err
-	}
-	cached, err := parseUSDPerMillion(override.CachedInputUSDPerMillion)
-	if err != nil {
-		return ResolvedRate{}, err
-	}
-	output, err := parseUSDPerMillion(override.OutputUSDPerMillion)
-	if err != nil {
-		return ResolvedRate{}, err
-	}
-	var cacheWrite *int64
-	if override.CacheWriteInputUSDPerMillion != "" {
-		value, parseErr := parseUSDPerMillion(override.CacheWriteInputUSDPerMillion)
-		if parseErr != nil {
-			return ResolvedRate{}, parseErr
-		}
-		cacheWrite = &value
-	}
-	return ResolvedRate{
-		RequestedModel: model, CanonicalModel: model, Source: "local_override", Custom: true,
-		InputNanoPerToken: input, CachedNanoPerToken: cached,
-		CacheWriteNanoPerToken: cacheWrite, OutputNanoPerToken: output,
-	}, nil
+	rate, err := resolvedFromEntry(model, CatalogEntry{
+		Model: model, Source: "local_override", InputUSDPerMillion: override.InputUSDPerMillion,
+		CachedInputUSDPerMillion: override.CachedInputUSDPerMillion, CacheWriteInputUSDPerMillion: override.CacheWriteInputUSDPerMillion,
+		OutputUSDPerMillion: override.OutputUSDPerMillion,
+	})
+	rate.Custom = true
+	return rate, err
 }
 
 // parseUSDPerMillion converts a USD/1M-token decimal with at most three

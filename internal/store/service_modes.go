@@ -19,11 +19,17 @@ var modeBuckets = []struct{ name, predicate string }{
 	{"unknown", "e.service_mode='unknown'"},
 }
 
+// FILTER avoids accumulating zero for every token category in unrelated
+// modes. Preserve zero rather than NULL when a bucket has no events.
+func modeSum(column, predicate string) string {
+	return "COALESCE(SUM(e." + column + ") FILTER (WHERE " + predicate + "),0)"
+}
+
 var modeUsageSQL = func() string {
 	var columns []string
 	for _, bucket := range modeBuckets {
 		for _, column := range []string{"input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"} {
-			columns = append(columns, "COALESCE(SUM(CASE WHEN "+bucket.predicate+" THEN e."+column+" ELSE 0 END),0)")
+			columns = append(columns, modeSum(column, bucket.predicate))
 		}
 	}
 	return strings.Join(columns, ",")

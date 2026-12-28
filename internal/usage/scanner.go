@@ -102,6 +102,7 @@ type HomeDiscovery struct {
 	Fallback    bool
 	WarningKind string
 	Warning     string
+	walkErr     error
 }
 
 func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (result ScanResult, err error) {
@@ -127,10 +128,7 @@ func (s *Scanner) Scan(ctx context.Context, homes []string, rebuild bool) (resul
 	}
 	if rebuild {
 		// 旧账本在整个重建期间仍可读。新账本仅在全部文件成功后提交。
-		err = s.Store.Ingest(ctx, func(tx *store.Store) error {
-			if resetErr := tx.ResetHistorical(ctx); resetErr != nil {
-				return resetErr
-			}
+		err = s.Store.RebuildHistorical(ctx, func(tx *store.Store) error {
 			worker := Scanner{Store: tx, MaxRelevantRecord: s.MaxRelevantRecord, Now: s.Now}
 			var scanErr error
 			result, scanErr = worker.scanPass(ctx, homes, true, s.progress.Store)
@@ -175,10 +173,32 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string, rebuilding bool,
 				return result, err
 			}
 			result.Warnings++
+			if firstFailure == nil {
+				firstFailure = err
+			}
 			_ = s.Store.AddWarning(ctx, "home_path", rawHome, err.Error())
 			continue
 		}
 		discovery := discoverHome(ctx, home, owner)
+		if !rebuilding && discovery.walkErr == nil && len(discovery.Paths) == 0 {
+			if known, err := s.Store.HasRolloutHistory(ctx, home); err != nil {
+				return result, err
+			} else if known {
+				discovery.walkErr = fmt.Errorf("原有日志目录现在为空，请核对 Codex Home 或挂载路径：%s", home)
+			}
+		}
+		if discovery.walkErr != nil {
+			if rebuilding {
+				return result, discovery.walkErr
+			}
+			if firstFailure == nil {
+				firstFailure = discovery.walkErr
+			}
+			result.Warnings++
+			if err := s.Store.AddWarning(ctx, "home_path", home, discovery.walkErr.Error()); err != nil {
+				return result, err
+			}
+		}
 		s.rollouts = discovery.Paths
 		if discovery.StateDB != "" {
 			result.StateDatabases = append(result.StateDatabases, discovery.StateDB)
@@ -214,17 +234,40 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string, rebuilding bool,
 		if err != nil {
 			return result, err
 		}
+		var unchanged []bool
+		if !rebuilding && len(discovery.Paths) >= 16 {
+			report(&ScanProgress{Home: homeIndex + 1, Homes: len(homes), Total: len(discovery.Paths)})
+			unchanged, err = s.unchangedFiles(ctx, home, discovery.Paths, moved)
+			if err != nil {
+				return result, err
+			}
+		}
 		for i, path := range discovery.Paths {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
 			report(&ScanProgress{Home: homeIndex + 1, Homes: len(homes), Checked: i, Total: len(discovery.Paths)})
+			if unchanged != nil && unchanged[i] {
+				files++
+				result.Files++
+				continue
+			}
 			info, statErr := os.Stat(path)
-			if statErr != nil || info.IsDir() {
-				if rebuilding && statErr != nil {
+			if statErr != nil || !info.Mode().IsRegular() {
+				if statErr == nil {
+					statErr = fmt.Errorf("不是常规日志文件：%s", path)
+				}
+				if rebuilding {
 					return result, statErr
 				}
-				if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-					result.Warnings++
-					result.blockFile(path)
-					_ = s.Store.AddWarning(ctx, "rollout_stat", path, statErr.Error())
+				result.Warnings++
+				result.blockFile(path)
+				// An archive move may race discovery. Retry it next pass
+				// without permanently warning for a transient missing path.
+				if !errors.Is(statErr, os.ErrNotExist) {
+					if err := s.Store.AddWarning(ctx, "rollout_stat", path, statErr.Error()); err != nil {
+						return result, err
+					}
 				}
 				continue
 			}
@@ -267,7 +310,7 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string, rebuilding bool,
 		}
 
 		report(nil)
-		if result.BlockedFiles != blockedBefore {
+		if result.BlockedFiles != blockedBefore || discovery.walkErr != nil {
 			continue
 		}
 		if err := s.Store.UpdateScanState(ctx, home, discovery.StateDB, files, discovery.WarningKind, discovery.Warning); err != nil {
@@ -275,6 +318,9 @@ func (s *Scanner) scanPass(ctx context.Context, homes []string, rebuilding bool,
 		}
 	}
 	s.archiveOwners = owners
+	if firstFailure == nil && result.BlockedFiles == 0 && len(homes) > 0 {
+		return result, s.Store.MarkCompleteScan(ctx, s.Now())
+	}
 	return result, firstFailure
 }
 
@@ -336,6 +382,13 @@ func (s *Scanner) scanFileTransaction(ctx context.Context, home, path string, me
 	if exists {
 		if err := s.backfillRelationship(ctx, path, cursor); err != nil {
 			return result, err
+		}
+		if matched, err := s.retryForkSnapshot(ctx, path, &cursor); err != nil {
+			return result, err
+		} else if matched {
+			if err := s.Store.PutCursor(ctx, cursor); err != nil {
+				return result, err
+			}
 		}
 		pendingForkReplay := cursor.ForkedFromID != "" && cursor.ReplayOffset == 0 && cursor.Offset == 0
 		compressed := compressedRollout(path)
@@ -1128,30 +1181,27 @@ func validTokenUsage(usage model.TokenUsage) bool {
 		usage.Input+usage.Output == usage.Total
 }
 
+const prefixBytes = 4096
+
 func hashFilePrefix(path string, size int64) (string, error) {
-	length := minInt64(size, 4096)
-	if length <= 0 {
+	if size <= 0 {
 		return "", nil
 	}
+	return hashPrefix(path, make([]byte, min(size, prefixBytes)))
+}
+
+func hashPrefix(path string, data []byte) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	data := make([]byte, length)
 	n, err := io.ReadFull(file, data)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", err
 	}
 	sum := sha256.Sum256(data[:n])
 	return hex.EncodeToString(sum[:]), nil
-}
-
-func minInt64(left, right int64) int64 {
-	if left < right {
-		return left
-	}
-	return right
 }
 
 func DiscoverHome(ctx context.Context, home string) HomeDiscovery {
@@ -1164,7 +1214,8 @@ func discoverHome(ctx context.Context, home string, owner func(string) string) H
 		home = canonical
 		out.Home = canonical
 	}
-	directoryPaths := walkRollouts(home)
+	directoryPaths, walkErr := discoverRollouts(home)
+	out.walkErr = walkErr
 	out.StateDB = store.FindLatestStateDB(home)
 	if out.StateDB != "" {
 		sessions, err := store.ReadStateThreads(ctx, out.StateDB, home)
@@ -1291,13 +1342,30 @@ func rolloutHeader(ctx context.Context, path string) sessionMetaPayload {
 }
 
 func walkRollouts(home string) []string {
+	paths, _ := discoverRollouts(home)
+	return paths
+}
+
+func discoverRollouts(home string) ([]string, error) {
+	info, err := os.Stat(home)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("无法读取 Codex Home 目录：%s", home)
+	}
 	var out []string
+	var firstErr error
 	for _, root := range []string{
 		filepath.Join(home, "sessions"),
 		filepath.Join(home, "archived_sessions"),
 	} {
 		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 			if err != nil {
+				// Each of the two optional subdirectories may be absent.
+				if firstErr == nil && !(path == root && errors.Is(err, os.ErrNotExist)) {
+					firstErr = err
+				}
 				return nil
 			}
 			if entry.IsDir() {
@@ -1312,7 +1380,7 @@ func walkRollouts(home string) []string {
 		})
 	}
 	sort.Strings(out)
-	return out
+	return out, firstErr
 }
 
 // readSelectiveRecord streams a JSONL record. It keeps only a small probe for

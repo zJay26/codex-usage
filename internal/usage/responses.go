@@ -68,7 +68,9 @@ func (s *Scanner) processResponse(ctx context.Context, env envelope, path, home 
 	}
 	if !inserted || total.Total <= before.Total {
 		result.Duplicates++
-		return s.Store.BackfillEvent(ctx, responseEventID(record.ThreadID, record.ResponseID), home, record.ThreadID, record.TurnID, record.Model, appliedMode(cursor))
+		// A replay is not a new request. Settings at this offset tell us
+		// nothing about the mode when the response was first accounted.
+		return s.Store.FillResponseModel(ctx, responseEventID(record.ThreadID, record.ResponseID), home, record.ThreadID, record.TurnID, record.Model)
 	}
 	confidence := model.ConfidenceExact
 	if !delta.Equal(u) {

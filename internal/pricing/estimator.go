@@ -61,13 +61,17 @@ type Report struct {
 	Models        []ModelEstimate `json:"models"`
 }
 
-type Builder struct {
-	location  *time.Location
+type pricePolicy struct {
 	basis     string
 	overrides map[string]Override
-	summary   aggregate
-	points    map[string]*aggregate
-	models    map[string]*aggregate
+}
+
+type Builder struct {
+	*pricePolicy
+	location *time.Location
+	summary  aggregate
+	points   map[string]*aggregate
+	models   map[string]*aggregate
 }
 
 type aggregate struct {
@@ -104,11 +108,7 @@ func NewBuilder(overrides map[string]Override) (*Builder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Builder{
-		overrides: normalized, basis: Basis,
-		points: map[string]*aggregate{},
-		models: map[string]*aggregate{},
-	}, nil
+	return &Builder{pricePolicy: &pricePolicy{overrides: normalized, basis: Basis}}, nil
 }
 
 func (b *Builder) AddToSummary(event model.UsageEvent) error {
@@ -128,6 +128,11 @@ func (b *Builder) Add(event model.UsageEvent) error {
 	}
 	if err := b.summary.add(evaluated); err != nil {
 		return err
+	}
+	// Summary-only builders do not allocate date/model indices.
+	if b.models == nil {
+		b.models = make(map[string]*aggregate)
+		b.points = make(map[string]*aggregate)
 	}
 	modelKey := strings.TrimSpace(event.Model)
 	if modelKey == "" {
@@ -253,6 +258,10 @@ func FillDaily(report Report, since, until, now time.Time, locations ...*time.Lo
 }
 
 func evaluateEvent(event model.UsageEvent, overrides map[string]Override) (evaluatedEvent, error) {
+	return evaluateWithBasis(event, overrides, Basis)
+}
+
+func evaluateAtRate(event model.UsageEvent, rate ResolvedRate, found bool) (evaluatedEvent, error) {
 	usage := event.Usage
 	out := evaluatedEvent{usage: usage}
 	modelName := strings.TrimSpace(event.Model)
@@ -285,12 +294,7 @@ func evaluateEvent(event model.UsageEvent, overrides map[string]Override) (evalu
 	if usage.Input == 0 && usage.Output == 0 && total > 0 {
 		// Zero-cost usage needs no category split; explicit paid overrides still
 		// require one. Invalid/contradictory categories are rejected above.
-		rate, found, err := Resolve(modelName, overrides)
-		if err != nil {
-			return out, err
-		}
-		if found && rate.InputNanoPerToken == 0 && rate.CachedNanoPerToken == 0 &&
-			rate.CacheWriteNanoPerToken != nil && *rate.CacheWriteNanoPerToken == 0 && rate.OutputNanoPerToken == 0 {
+		if found && rate.zero() {
 			out.pricedTokens = total
 			return out, nil
 		}
@@ -308,10 +312,6 @@ func evaluateEvent(event model.UsageEvent, overrides map[string]Override) (evalu
 			Detail: "Token 分类关系不一致，未参与费用估算",
 		})
 		return out, nil
-	}
-	rate, found, err := Resolve(modelName, overrides)
-	if err != nil {
-		return out, err
 	}
 	if !found {
 		out.unpricedTokens = total

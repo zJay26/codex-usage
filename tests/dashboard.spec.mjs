@@ -339,13 +339,15 @@ test("details supports today and an arbitrary local date from both date controls
   await page.goto(dashboardURL, { waitUntil: "networkidle" });
   await page.getByRole("tab", { name: "明细" }).click();
 
+  // The fixture ledger uses UTC, which can be a different calendar day from
+  // the browser running Playwright.
   const dates = await page.evaluate(() => {
-    const key = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    const key = date => date.toISOString().slice(0, 10);
     const today = new Date();
     const tomorrow = new Date(today);
     const selected = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    selected.setDate(selected.getDate() - 10);
+    tomorrow.setUTCDate(today.getUTCDate() + 1);
+    selected.setUTCDate(today.getUTCDate() - 10);
     return { today: key(today), tomorrow: key(tomorrow), selected: key(selected) };
   });
 
@@ -1084,4 +1086,244 @@ test("a partial scan separates blocked files from old records", async ({page}) =
   await page.locator("#warningList summary").first().click();
   await expect(page.locator("#warningList details").first()).toContainText("/sample/current.jsonl.zst");
   expect(await page.locator("#warningsDialog").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
+test("session page 101, group remainders, model labels, search and exports stay in sync", async ({page}) => {
+  const fixture = Array.from({length: 101}, (_, i) => ({
+    session_id: `item-${i + 1}`, title: `Task ${i + 1}`, usage: {total: 10},
+    models: i ? ["gpt-6.2-sol"] : ["gpt-6.2-sol", "gpt-6.3-astra"]
+  }));
+  const lookups = [];
+  await page.route(/\/api\/v1\/(sessions|session-estimates)\?/, async route => {
+    const url = new URL(route.request().url());
+    const offset = Number(url.searchParams.get("offset"));
+    const limit = Number(url.searchParams.get("limit"));
+    const query = url.searchParams.get("q");
+    const estimates = url.pathname.endsWith("session-estimates");
+    lookups.push({offset, limit, query, estimates});
+    const matches = fixture.filter(item => !query || item.title === query);
+    const items = matches.slice(offset, offset + limit).map(item => estimates
+      ? {session_id: item.session_id, estimate: {usd: item.session_id === "item-101" ? "3.25" : "1", priced_tokens: 10, coverage_ratio: 1}}
+      : item);
+    await route.fulfill({json: {items, data_revision: 123}});
+  });
+  await page.route("**/api/v1/breakdown?**", async route => {
+    const query = new URL(route.request().url()).searchParams.get("q");
+    const count = query ? 1 : 101;
+    await route.fulfill({json: {
+      items: fixture.slice(0, Math.min(100, count)).map(item => ({key: item.session_id, usage: item.usage})),
+      total_tokens: count * 10, total_groups: count
+    }});
+  });
+  await page.goto(dashboardURL+"#details");
+  const rows = page.locator("#sessionRows .session-row");
+  await expect(rows).toHaveCount(100);
+  await expect(rows.first()).toContainText("2 个模型");
+  await expect(page.locator(".group-remainder")).toContainText("10 Token");
+  await expect(page.locator("#breakdownMeta")).toHaveAttribute("title", "1,010 Token");
+  await expect(page.locator("#treePrevious")).toBeDisabled();
+  await page.locator("#treeNext").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-session-id", "item-101");
+  await expect(rows.first().locator(".session-cost strong")).toHaveText("$3.25");
+  await expect(page.locator("#treeNext")).toBeDisabled();
+  await expect(page.locator("#treePrevious")).toBeEnabled();
+  await page.locator("#sessionSearch").fill("Task 2");
+  await page.locator("#sessionSearch").press("Enter");
+  await expect(rows.first()).toHaveAttribute("data-session-id", "item-2");
+  await expect(rows.first().locator(".session-cost strong")).toHaveText("$1.00");
+  await expect(page.locator(".group-remainder")).toHaveCount(0);
+  await expect(page.locator("#treePagination")).toBeHidden();
+  expect(lookups.filter(x => x.offset === 100).map(x => x.estimates)).toEqual([false, true]);
+  expect(lookups.every(x => x.limit === 101 && (!x.query || !x.offset))).toBeTruthy();
+  await page.locator("#exportButton").click();
+  await expect(page.locator("#exportContext")).toContainText("Task 2");
+  const params = new URL(await page.locator("#exportCsv").getAttribute("href"), baseURL).searchParams;
+  expect(params.get("q")).toEqual("Task 2");
+  expect(params.has("offset") || params.has("limit")).toBe(false);
+});
+
+test("missing groups and literal project names use different filters", async ({page}) => {
+  await page.route("**/api/v1/breakdown?**", route => route.fulfill({json: {
+    items: ["", "未知", "all"].map(key => ({key, usage:{total: 4}})), total_groups: 3, total_tokens: 12
+  }}));
+  await page.goto(dashboardURL+"#details");
+  await page.locator('[data-dimension="project"]').click();
+  for (const [key, param, expected] of [["", "empty", "project"], ["未知", "project", "未知"], ["all", "project", "all"]]) {
+    const changed = page.waitForRequest(r => {
+      const url = new URL(r.url());
+      return url.pathname === "/api/v1/sessions" && url.searchParams.get(param) === expected;
+    });
+    await page.locator(`[data-drill-value="${key}"]`).click();
+    const filters = new URL((await changed).url()).searchParams;
+    expect(filters.has(param === "empty" ? "project" : "empty")).toBe(false);
+    await expect(page.locator(".filter-chip")).toContainText(key || "未记录");
+  }
+});
+
+test("overview rejects mixed revisions and distinguishes missing rates from zero cost", async ({page}) => {
+  let serial = 0;
+  let priced = false;
+  await page.route("**/api/v1/summary?**", route => {
+    serial++;
+    return route.fulfill({headers: {"X-Data-Revision": String(serial)}, json: {usage: {total: serial === 1 ? 999 : 42}}});
+  });
+  await page.route("**/api/v1/cost-estimate?**", route => {
+    if (!route.request().url().includes("bucket=day")) return route.continue();
+    return route.fulfill({headers: {"X-Data-Revision": priced ? "3" : "2"}, json: {
+      summary: {usd: "0", priced_tokens: priced ? 42 : 0, unpriced_tokens: priced ? 0 : 42, coverage_ratio: priced ? 1 : 0,
+        standard_base_usd: "0", fast_surcharge_usd: "0"}
+    }});
+  });
+  await page.goto(dashboardURL);
+  await expect(page.locator("#overviewCost")).toHaveText("未定价");
+  await expect(page.locator("#overviewTotal")).toHaveText("42");
+  await expect(page.locator("#overviewCostModes")).toBeEmpty();
+  await expect(page.locator("#costEquation")).toBeHidden();
+  expect(serial).toBe(2);
+  priced = true;
+  await page.locator('[data-overview-range="30d"]').click();
+  await expect(page.locator("#overviewCost")).toHaveText("$0.00");
+  await expect(page.locator("#costEquation")).toBeVisible();
+  await expect(page.locator("#overviewPremium")).toHaveText("$0.00");
+});
+
+test("a disconnected service never leaves a green live indicator and reconnect preserves filters", async ({page}) => {
+  await page.goto(dashboardURL, {waitUntil: "networkidle"});
+  await page.locator("#filterButton").click();
+  await page.locator("#filterMode").selectOption("regular");
+  await page.locator("#applyFilters").click();
+  await expect(page.locator(".filter-chip")).toHaveCount(1);
+  const fail = route => route.abort("connectionrefused");
+  await page.route("**/api/v1/status", fail);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator("#connectionBanner")).toBeVisible();
+  await expect(page.locator("#lastConnected")).toContainText("上次连接");
+  await expect(page.locator("#sourceDot")).toHaveClass(/warn/);
+  await expect(page.locator("#scanButton")).toBeDisabled();
+  await page.unroute("**/api/v1/status", fail);
+  const updated = page.waitForRequest(r => {
+    const url = new URL(r.url());
+    return url.pathname === "/api/v1/summary" && url.searchParams.get("mode") === "regular";
+  });
+  await page.locator("#retryConnection").click();
+  await updated;
+  await expect(page.locator("#connectionBanner")).toBeHidden();
+  await expect(page.locator("#scanButton")).toBeEnabled();
+  await expect(page.locator(".filter-chip")).toHaveCount(1);
+});
+
+test("custom and hourly windows drill through to sessions, estimates and unpaginated exports", async ({page}) => {
+  const since = hourlyFixtureDay + "T22:05";
+  const until = hourlyFixtureDay + "T22:35";
+  await page.goto(dashboardURL);
+  await page.locator('[data-overview-range="custom"]').click();
+  await page.locator("#rangeStart").fill(since);
+  await page.locator("#rangeEnd").fill(until);
+  await page.locator("#queryRange").click();
+  await expect(page.locator("#overviewTotal")).toHaveText("60");
+  await page.locator("#viewRangeDetails").click();
+  await expect(page.locator("#detailScope")).toContainText("22:05");
+  await expect(page.locator(".session-token > strong")).toHaveText("60");
+  await expect(page.locator(".session-cost strong")).toHaveText(/^\$/);
+  await page.locator("#exportButton").click();
+  const params = new URL(await page.locator("#exportJson").getAttribute("href"), baseURL).searchParams;
+  expect(params.get("since")).toBe(since);
+  expect(params.get("until")).toBe(until);
+  await page.keyboard.press("Escape");
+  await page.locator("#tab-overview").click();
+  await page.locator("#trendHourlyTab").click();
+  await page.locator("#hourlyDatePicker").fill(hourlyFixtureDay);
+  await page.locator('[data-hour-point="22"]').click();
+  await expect(page.locator("#hourlyTotal")).toHaveText("60");
+  await page.locator("#viewHourDetails").click();
+  await expect(page.locator(".session-token > strong")).toHaveText("60");
+  await page.locator("#exportButton").click();
+  const hour = new URL(await page.locator("#exportCsv").getAttribute("href"), baseURL).searchParams;
+  expect(hour.get("since")).toBe(hourlyFixtureDay + "T22:00:00.000Z");
+  expect(hour.get("until")).toBe(hourlyFixtureDay + "T23:00:00.000Z");
+});
+
+test("tree subtotals, task drilldown and export target the full matching task", async ({page}) => {
+  const task = "e2e-session";
+  const fixture = [
+    {session_id: task, title: "Parent", depth: 0, children: 1, usage: {total: 5}, estimate: {usd: "1", priced_tokens: 5},
+      subtree_usage: {total: 12}, subtree_estimate: {usd: "3", priced_tokens: 12}},
+    {session_id: "child", title: "Child", depth: 1, children: 0, usage: {total: 7}, estimate: {usd: "2", priced_tokens: 7}}
+  ];
+  await page.route("**/api/v1/session-tree?**", route => route.fulfill({json: {items: fixture, root_count: 1}}));
+  await page.goto(dashboardURL+"#details");
+  await page.locator("#sessionSearch").fill(task);
+  await page.locator("#sessionSearch").press("Enter");
+  await page.locator('[data-session-view="tree"]').click();
+  const rows = page.locator(".task-tree-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().locator(".session-token .tree-subtotal")).toContainText("12");
+  await expect(rows.first().locator(".session-cost > strong")).toHaveText("$1.00");
+  await expect(rows.first().locator(".tree-cost")).toContainText("$3.00");
+  await page.locator("[data-tree-toggle]").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().locator(".tree-cost")).toContainText("$3.00");
+  const requested = page.waitForRequest("**/api/v1/analytics?**");
+  await rows.first().locator(".analyze-task").click();
+  const params = new URL((await requested).url()).searchParams;
+  expect(params.get("task")).toBe(task);
+  expect(params.has("q")).toBe(false);
+  await expect(page.locator("[data-an-back]")).toBeVisible();
+  await page.locator("#exportButton").click();
+  await expect(page.locator("#exportContext")).toContainText(task);
+  for (const id of ["#exportCsv", "#exportJson"]) {
+    const search = new URL(await page.locator(id).getAttribute("href"), baseURL).searchParams;
+    expect(search.get("task")).toBe(task);
+    expect(search.has("q")).toBe(false);
+  }
+  await page.keyboard.press("Escape");
+  await page.locator("[data-an-back]").click();
+  await expect(page.locator("[data-an-back]")).toHaveCount(0);
+  await page.locator("#exportButton").click();
+  await expect(page.locator("#exportContext")).toContainText("全部匹配任务");
+  expect(new URL(await page.locator("#exportCsv").getAttribute("href"), baseURL).searchParams.has("task")).toBe(false);
+});
+
+test("a failed pricing read cannot overwrite saved overrides and catalog tiers are searchable", async ({page}) => {
+  const fail = route => route.fulfill({status: 503, json: {error: "pricing unavailable"}});
+  await page.route("**/api/v1/pricing", fail);
+  await page.goto(dashboardURL);
+  await page.locator("#pricingButton").click();
+  await expect(page.locator("#pricingOverrideList")).toContainText("pricing unavailable");
+  await expect(page.locator("#savePricing")).toBeDisabled();
+  await expect(page.locator("#addOverride")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.unroute("**/api/v1/pricing", fail);
+  await page.locator("#pricingButton").click();
+  await expect(page.locator("#savePricing")).toBeEnabled();
+  await page.locator(".catalog-disclosure summary").click();
+  await page.locator("#catalogSearch").fill("GPT-6.2-ASTRA");
+  const tier = page.locator(".catalog-model");
+  await expect(tier).toHaveCount(1);
+  await expect(tier.locator(".catalog-speed b")).toHaveText(["Fast ×2", "Ultrafast ×6"]);
+  await expect(tier.locator(".catalog-tier small")).toContainText("272,000");
+  await expect(tier.locator(".catalog-tier span")).toHaveText(["16.00", "0.80", "20.00", "60.00"]);
+  await page.setViewportSize({width: 320, height: 740});
+  expect(await page.locator("#pricingCatalog").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("partial pricing keeps sub-cent costs visible and a failed refresh drops the stale estimate only", async ({page}) => {
+  let broken = false;
+  await page.route("**/api/v1/summary?**", route => route.fulfill({json: {usage: {total: broken ? 99 : 10000}}}));
+  await page.route("**/api/v1/cost-estimate?**", route => {
+    if (!route.request().url().includes("bucket=day")) return route.continue();
+    if (broken) return route.fulfill({status: 500, json: {error: "rate error"}});
+    return route.fulfill({json: {summary: {usd: "0.0000001", priced_tokens: 9999, unpriced_tokens: 1, coverage_ratio: .9999}}});
+  });
+  await page.goto(dashboardURL);
+  await expect(page.locator("#overviewCoverage")).toContainText(">99.9%");
+  await expect(page.locator("#overviewCost")).toHaveText("<$0.000001");
+  await expect(page.locator("#costEquation")).toBeHidden();
+  broken = true;
+  await page.locator('[data-overview-range="30d"]').click();
+  await expect(page.locator("#overviewTotal")).toHaveText("99");
+  await expect(page.locator("#overviewCost")).toHaveText("—");
+  await expect(page.locator("#overviewCoverage")).toHaveText("暂不可用");
+  await expect(page.locator("#overviewCostModes")).toBeEmpty();
 });

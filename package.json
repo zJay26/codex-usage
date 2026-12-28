@@ -8,9 +8,9 @@
     "capture:media": "node scripts/capture-media.mjs",
     "capture:promo": "node scripts/capture-promo.mjs",
     "pretest": "npm run build:demo",
-    "test": "playwright test tests/dashboard.spec.mjs tests/demo.spec.mjs",
+    "test": "playwright test",
     "pretest:demo": "npm run build:demo",
-    "test:demo": "playwright test tests/demo.spec.mjs"
+    "test:demo": "playwright test tests/demo.spec.mjs tests/demo-analytics.spec.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0"

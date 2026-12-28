@@ -15,7 +15,7 @@ import (
 )
 
 type sessionQueryKey struct {
-	Mode, CostBasis            string
+	Empty, Mode, CostBasis     string
 	Revision                   uint64
 	Since, Until               time.Time
 	SinceDate, UntilDate       string
@@ -43,7 +43,7 @@ type sessionEstimateResponseItem struct {
 
 func makeSessionQueryKey(revision uint64, filter model.Filter, limit, offset int, compact bool) sessionQueryKey {
 	return sessionQueryKey{
-		Revision: revision, Mode: filter.Mode, CostBasis: filter.CostBasis, Since: filter.Since.UTC(), Until: filter.Until.UTC(),
+		Empty: filter.Empty, Revision: revision, Mode: filter.Mode, CostBasis: filter.CostBasis, Since: filter.Since.UTC(), Until: filter.Until.UTC(),
 		SinceDate: filter.SinceDate, UntilDate: filter.UntilDate,
 		Model: filter.Model, Source: filter.Source, AgentType: filter.AgentType,
 		Project: filter.Project, SessionID: filter.SessionID, Search: filter.Search,

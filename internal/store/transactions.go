@@ -56,6 +56,9 @@ func (s *Store) Ingest(ctx context.Context, fn func(*Store) error) error {
 
 // ReadSnapshot keeps rows, costs and their revision in the same WAL snapshot.
 func (s *Store) ReadSnapshot(ctx context.Context, fn func(*Store) error) error {
+	if s.tx != nil {
+		return fn(s)
+	}
 	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err

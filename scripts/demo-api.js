@@ -20,19 +20,30 @@
     reasoning_output: 620_000,
     total: 10_170_000
   };
-  const catalog = [
-    { model: "codex-auto-review", display_name: "Codex Auto-review", input_usd_per_million: "0.00", cached_input_usd_per_million: "0.00", cache_write_input_usd_per_million: "0.00", output_usd_per_million: "0.00", source: "" },
-    { model: "gpt-6-astra", display_name: "GPT-6 Astra", input_usd_per_million: "10.00", cached_input_usd_per_million: "1.00", cache_write_input_usd_per_million: "12.50", output_usd_per_million: "50.00", source: "#synthetic-pricing" },
-    { model: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", input_usd_per_million: "8.00", cached_input_usd_per_million: "0.40", cache_write_input_usd_per_million: "10.00", output_usd_per_million: "40.00", source: "#synthetic-pricing" },
-    { model: "gpt-6.2-astra", display_name: "GPT-6.2 Astra", input_usd_per_million: "8.00", cached_input_usd_per_million: "0.40", cache_write_input_usd_per_million: "10.00", output_usd_per_million: "40.00", source: "#synthetic-pricing" },
-    { model: "gpt-6.2-sol", display_name: "GPT-6.2 Sol", input_usd_per_million: "2.00", cached_input_usd_per_million: "0.10", cache_write_input_usd_per_million: "2.50", output_usd_per_million: "10.00", source: "#synthetic-pricing" },
-    { model: "gpt-6.1-sol", display_name: "GPT-6.1 Sol", input_usd_per_million: "2.00", cached_input_usd_per_million: "0.10", cache_write_input_usd_per_million: "2.50", output_usd_per_million: "10.00", source: "#synthetic-pricing" },
-    { model: "gpt-6-sol", display_name: "GPT-6 Sol", input_usd_per_million: "2.00", cached_input_usd_per_million: "0.20", cache_write_input_usd_per_million: "2.50", output_usd_per_million: "10.00", source: "#synthetic-pricing" },
-    { model: "gpt-6-luna", display_name: "GPT-6 Luna", input_usd_per_million: "0.10", cached_input_usd_per_million: "0.01", cache_write_input_usd_per_million: "0.125", output_usd_per_million: "0.50", source: "#synthetic-pricing" },
-    { model: "gpt-5.6-sol", display_name: "GPT-5.6 Sol", input_usd_per_million: "5.00", cached_input_usd_per_million: "0.50", cache_write_input_usd_per_million: "6.25", output_usd_per_million: "30.00", source: "#synthetic-pricing" },
-    { model: "gpt-5.6-terra", display_name: "GPT-5.6 Terra", input_usd_per_million: "2.00", cached_input_usd_per_million: "0.20", cache_write_input_usd_per_million: "2.50", output_usd_per_million: "12.00", source: "#synthetic-pricing" },
-    { model: "gpt-5.4", display_name: "GPT-5.4", input_usd_per_million: "2.50", cached_input_usd_per_million: "0.25", output_usd_per_million: "15.00", source: "#synthetic-pricing" }
-  ];
+  // The build inlines the Go catalog, so even offline the demo sees the same
+  // aliases, dates and speed factors as the native app.
+  const priceBook = __EMBEDDED_PRICE_BOOK__;
+  const catalog = priceBook.catalog;
+  const rates = new Map();
+  const snapshots = new Map();
+  for (const rate of catalog) {
+    for (const key of [rate.model, ...(rate.aliases || [])]) rates.set(key, rate);
+    for (const pattern of rate.snapshot_patterns || []) snapshots.set(pattern.slice(0, -11), rate);
+  }
+  function rateFor(model) {
+    const key = model.trim().toLowerCase();
+    const override = Object.hasOwn(pricingOverrides, key) ? pricingOverrides[key] : undefined;
+    if (override?.input_usd_per_million != null) return override;
+    return builtInRate(override?.alias_of?.trim().toLowerCase() || key);
+  }
+  function builtInRate(name) {
+    if (rates.has(name)) return rates.get(name);
+    const suffix = name.slice(-10);
+    if (!/-[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(name)) return;
+    const date = new Date(suffix);
+    if (!Number.isFinite(+date) || date.toISOString().slice(0, 10) !== suffix) return;
+    return snapshots.get(name.slice(0, -11));
+  }
   const models = promo ? [
     { key: "gpt-6-sol", share: .52, events: 9_610, sessions: 182 },
     { key: "gpt-6-astra", share: .27, events: 4_870, sessions: 94 },
@@ -42,17 +53,6 @@
     { key: diagnostics ? "gpt-5.4" : "gpt-6.2-sol", share: .57, events: 71, sessions: 15 },
     { key: diagnostics ? "gpt-5.6-terra" : "gpt-6.2-astra", share: .31, events: 32, sessions: 8 },
     { key: diagnostics ? "internal-review" : "gpt-6.1-sol", share: .12, events: 11, sessions: 3 }
-  ];
-  const agents = promo ? [
-    { key: "main", share: .71, events: 12_380, sessions: 214 },
-    { key: "subagent", share: .21, events: 4_960, sessions: 97 },
-    { key: "guardian", share: .05, events: 812, sessions: 23 },
-    { key: "memory", share: .03, events: 310, sessions: 12 }
-  ] : [
-    { key: "main", share: .75, events: 80, sessions: 20 },
-    { key: "subagent", share: .17, events: 21, sessions: 6 },
-    { key: "guardian", share: .05, events: 8, sessions: 4 },
-    { key: "memory", share: .03, events: 5, sessions: 2 }
   ];
   const sources = promo ? [
     { key: "codex_desktop", share: .64, events: 11_730, sessions: 226 },
@@ -72,10 +72,6 @@
   ] : [
     { key: "synthetic://visual-lab", share: .62, events: 70, sessions: 12 },
     { key: "synthetic://service-api", share: .38, events: 44, sessions: 8 }
-  ];
-  const threads = promo ? [] : [
-    { key: "Dashboard localization", share: .61, events: 12, sessions: 1 },
-    { key: "JSONL fork replay audit", share: .39, events: 9, sessions: 1 }
   ];
   const sessions = promo ? [] : [
     { session_id: "demo-session-a", title: "Dashboard localization", project_path: "synthetic://visual-lab", model: models[0].key, source: "codex_desktop", agent_type: "main", share: .48, confidence: "exact", hoursAgo: 0 },
@@ -193,18 +189,23 @@
     for (const [id, parent, zh, en, project, model, source, agent, millions, hoursAgo] of promoSessionRows) {
       sessions.push({ session_id: `rollout-${id}`, parent: parent ? `rollout-${parent}` : "", title: promoEnglish ? en : zh, project_path: `~/code/${project}`, model, source, agent_type: agent, tokens: millions * 1e6 + (millions * 7_919) % 1e6, confidence: "exact", hoursAgo });
     }
-    const roots = sessions.filter((item) => !item.parent);
-    const rootTotal = roots.reduce((sum, item) => sum + item.tokens, 0);
-    for (const item of roots.slice(0, 8)) threads.push({ key: item.title, share: item.tokens / rootTotal * .8, events: Math.round(item.tokens / 190_000), sessions: 1 + sessions.filter((child) => child.parent === item.session_id).length });
+  } else if (!diagnostics) {
+    // Five earlier, independent tasks give the synthetic example a short
+    // history without changing the overall token budget of the demo.
+    for (const item of sessions) item.share *= .6;
+    const titles = ["Check routing rules", "Profile SQL queries", "Refresh dashboard icons", "Test retry policy", "Document local setup"];
+    titles.forEach((title, i) => sessions.push({
+      session_id: "demo-history-" + i, title, project_path: projects[i % projects.length].key,
+      model: models[i % models.length].key, source: sources[i % sources.length].key,
+      agent_type: "main", share: .08, confidence: "exact", hoursAgo: (i + 1) * 24
+    }));
   }
-
-  const fastFactors = { "gpt-6.3-astra": 2, "gpt-6.2-astra": 2, "gpt-6.2-sol": 2, "gpt-6-astra": 2.5, "gpt-6.1-sol": 2.5, "gpt-6-sol": 2.5, "gpt-6-luna": 2.5, "gpt-5.6-sol": 2.5, "gpt-5.6-terra": 2.5, "gpt-5.6-luna": 2.5, "gpt-5.5": 2.5, "gpt-5.4": 2 };
-  const ultraFactors = { "gpt-6.2-astra": 6, "gpt-6.2-sol": 6, "gpt-6-astra": 8, "gpt-6.1-sol": 8 };
 
   function modeUsage(usage, mode, share, model) {
     const fast = scaledUsage(usage, share);
     fast.total = fast.input + fast.output;
-    const hasUltra = !promo && (model ? Object.hasOwn(ultraFactors, model) : !diagnostics);
+    // Pricing overrides cannot change the synthetic usage evidence.
+    const hasUltra = !promo && (model ? builtInRate(model.trim().toLowerCase())?.ultrafast_multiplier : !diagnostics);
     const ultrafast = hasUltra ? scaledUsage(fast, .2) : zeroUsage();
     ultrafast.total = ultrafast.input + ultrafast.output;
     const regular = subtractUsage(usage, fast);
@@ -217,7 +218,7 @@
     if (mode === "unknown") return { ...empty, regular: unknown, unknown };
     return { regular, fast, ultrafast, unknown };
   }
-  function demoEstimate(modes, name, weighted) {
+  function demoEstimate(modes, name, weighted, byRequest = false) {
     const estimate = { usd: "0.000000000", regular_input_usd: "0.000000000", cached_input_usd: "0.000000000", cache_write_input_usd: "0.000000000", output_usd: "0.000000000", regular_mode_usd: "0.000000000", fast_mode_usd: "0.000000000", ultrafast_mode_usd: "0.000000000", standard_base_usd: "0.000000000", fast_surcharge_usd: "0.000000000", priced_tokens: 0, unpriced_tokens: 0, coverage_ratio: 0, reasons: [] };
     const names = name ? [{ key: name, share: 1 }] : models;
     const unpriced = (kind, model, tokens) => {
@@ -228,12 +229,12 @@
       else estimate.reasons.push({kind, model, tokens, detail: "Synthetic pricing evidence is incomplete."});
     };
     for (const part of names) {
-      const override = pricingOverrides[part.key];
-      const alias = override?.alias_of || part.key;
-      const rate = override?.input_usd_per_million != null ? override : catalog.find((item) => item.model === alias);
+      const standard = rateFor(part.key);
       for (const mode of ["regular", "fast", "ultrafast"]) {
         const usage = mode === "fast" ? subtractUsage(modes.fast, modes.ultrafast) : modes[mode];
         const u = scaledUsage(usage, part.share);
+        const rate = byRequest && standard?.long_context && u.input > standard.long_context.above_input_tokens
+          ? standard.long_context : standard;
         const total = u.input + u.output;
         if (!rate) { unpriced("unknown_model", part.key, total); continue; }
         const categories = {
@@ -246,15 +247,20 @@
         estimate.standard_base_usd = (Number(estimate.standard_base_usd)+base).toFixed(9);
         const missingWrite = rate.cache_write_input_usd_per_million == null ? u.cache_write_input : 0;
         unpriced("cache_write_rate_missing", part.key, missingWrite);
-        const factor = mode === "ultrafast" ? ultraFactors[alias] : fastFactors[alias];
+        const factor = mode === "ultrafast" ? rate.ultrafast_multiplier : rate.fast_multiplier;
         if (weighted && mode !== "regular" && !factor && base !== 0) { unpriced(mode+"_multiplier_missing", part.key, total-missingWrite); continue; }
         const multiplier = weighted && mode !== "regular" ? (factor || 1) : 1;
-        for (const [key, amount] of Object.entries(categories)) estimate[key] = (Number(estimate[key])+amount*multiplier).toFixed(9);
-        estimate.usd = (Number(estimate.usd)+base*multiplier).toFixed(9);
+        let cost = 0;
+        for (const [key, amount] of Object.entries(categories)) {
+          const amountUSD = Math.round(Math.round(amount * 1e9) * multiplier) / 1e9;
+          estimate[key] = (Number(estimate[key]) + amountUSD).toFixed(9);
+          cost += amountUSD;
+        }
+        estimate.usd = (Number(estimate.usd) + cost).toFixed(9);
         const bucket = mode === "regular" ? "regular_mode_usd" : "fast_mode_usd";
-        estimate[bucket] = (Number(estimate[bucket]) + base * multiplier).toFixed(9);
-        if (mode === "ultrafast") estimate.ultrafast_mode_usd = (Number(estimate.ultrafast_mode_usd) + base * multiplier).toFixed(9);
-        estimate.fast_surcharge_usd = (Number(estimate.fast_surcharge_usd)+base*(multiplier-1)).toFixed(9);
+        estimate[bucket] = (Number(estimate[bucket]) + cost).toFixed(9);
+        if (mode === "ultrafast") estimate.ultrafast_mode_usd = (Number(estimate.ultrafast_mode_usd) + cost).toFixed(9);
+        estimate.fast_surcharge_usd = (Number(estimate.fast_surcharge_usd) + (cost - base)).toFixed(9);
         estimate.priced_tokens += total - missingWrite;
       }
     }
@@ -279,7 +285,7 @@
       for (const point of payload.points) for (const mode of Object.keys(payload.modes)) payload.modes[mode]=addUsage(payload.modes[mode],point.modes[mode]);
       payload.summary = demoEstimate(payload.modes, url.searchParams.get("model"), url.searchParams.get("cost_basis") === "codex_fast_weighted");
       payload.basis = url.searchParams.get("cost_basis") || "current_standard_api_text_token_prices";
-      payload.fast_rules_as_of = "2026-12-18";
+      payload.fast_rules_as_of = priceBook.fast_rules_as_of;
     }
     return payload;
   }
@@ -348,26 +354,7 @@
       const input = Math.round(total * .82);
       const output = total - input;
       const usage = { input, cached_input: Math.round(input * .56), cache_write_input: Math.round(input * .025), output, reasoning_output: Math.round(output * .37), total };
-      const custom = Boolean(pricingOverrides["internal-review"]);
-      const priced = Math.round(total * (custom ? 1 : .88));
-      const unpriced = total - priced;
-      const usd = (priced / 1_000_000 * 3.18).toFixed(9);
-      points.push({
-        date: dateKey(date),
-        time: new Date(date).toISOString(),
-        usage,
-        estimate: {
-          usd,
-          regular_input_usd: usd,
-          cached_input_usd: "0.000000000",
-          cache_write_input_usd: "0.000000000",
-          output_usd: "0.000000000",
-          priced_tokens: priced,
-          unpriced_tokens: unpriced,
-          coverage_ratio: total ? priced / total : 0,
-          reasons: unpriced ? [{ kind: "unknown_model", model: "internal-review", tokens: unpriced, detail: "Synthetic model has no public API rate or local override." }] : []
-        }
-      });
+      points.push({ date: dateKey(date), time: new Date(date).toISOString(), usage, estimate: {} });
     }
     return points;
   }
@@ -429,68 +416,204 @@
       for (const key of Object.keys(point.usage)) sum[key] = (sum[key] || 0) + point.usage[key];
       return sum;
     }, {});
-    const pricedTokens = points.reduce((sum, point) => sum + (point.estimate.priced_tokens ?? point.usage.total), 0);
-    const unpricedTokens = points.reduce((sum, point) => sum + (point.estimate.unpriced_tokens || 0), 0);
-    const totalCost = points.reduce((sum, point) => sum + Number(point.estimate.usd || 0), 0);
-    const estimate = {
-      usd: totalCost.toFixed(9), regular_input_usd: totalCost.toFixed(9), cached_input_usd: "0.000000000", cache_write_input_usd: "0.000000000", output_usd: "0.000000000",
-      priced_tokens: pricedTokens, unpriced_tokens: unpricedTokens,
-      coverage_ratio: pricedTokens + unpricedTokens ? pricedTokens / (pricedTokens + unpricedTokens) : 0,
-      reasons: unpricedTokens ? [{ kind: "unknown_model", model: "internal-review", tokens: unpricedTokens, detail: "Synthetic model has no public API rate or local override." }] : []
-    };
     return {
-      basis: "current_standard_api_text_token_prices", currency: "USD", catalog_as_of: "2026-12-18", bucket: "day", summary: estimate, points,
-      models: models.map((item) => {
-        const itemUsage = scaledUsage(usage, item.share);
-        if (promo) return { key: item.key, usage: itemUsage, fast_share: fastShareOf(points), estimate: {} };
-        const unknown = item.key === "internal-review" && !pricingOverrides[item.key];
-        return { key: item.key, usage: itemUsage, estimate: { ...estimate, usd: unknown ? "0.000000000" : (totalCost * item.share).toFixed(9), priced_tokens: unknown ? 0 : itemUsage.total, unpriced_tokens: unknown ? itemUsage.total : 0, coverage_ratio: unknown ? 0 : 1, reasons: unknown ? estimate.reasons : [] } };
-      })
+      basis: "current_standard_api_text_token_prices", currency: "USD", catalog_as_of: priceBook.as_of,
+      bucket: "day", summary: {}, points,
+      models: models.map(item => ({
+        key: item.key, usage: scaledUsage(usage, item.share), fast_share: fastShareOf(points), estimate: {}
+      }))
+    };
+  }
+
+  // Build the task views, session lists and export from the same small ledger.
+  // Times and IDs are synthetic. Split each disjoint token bucket separately
+  // so rounding never creates tokens or charges a subset twice.
+  const metadata = new Map(sessions.map((item) => [item.session_id, item]));
+  function rootOf(id) {
+    while (metadata.get(id)?.parent) id = metadata.get(id).parent;
+    return id;
+  }
+  function splitUsage(u, i, count) {
+    const part = (n) => Math.floor(n * (i + 1) / count) - Math.floor(n * i / count);
+    const cached_input = part(u.cached_input), cache_write_input = part(u.cache_write_input);
+    const reasoning_output = part(u.reasoning_output);
+    const input = part(u.input - u.cached_input - u.cache_write_input) + cached_input + cache_write_input;
+    const output = part(u.output - u.reasoning_output) + reasoning_output;
+    return { input, cached_input, cache_write_input, output, reasoning_output, total: input + output };
+  }
+  const ledger = sessions.flatMap((item) => {
+    const u = promo ? promoComposition(item.tokens) : scaledUsage(baseUsage, item.share);
+    u.total = u.input + u.output;
+    const modes = modeUsage(u, "", promo ? .12 + (item.tokens / 1e6 % 7) / 25 : .25, item.model);
+    const rows = [];
+    const slices = [
+      ["standard", subtractUsage(modes.regular, modes.unknown)], ["fast", subtractUsage(modes.fast, modes.ultrafast)],
+      ["ultrafast", modes.ultrafast], ["unknown", modes.unknown]
+    ];
+    const count = item.parent ? 3 : 6;
+    for (let i = 0; i < count; i++) {
+      for (const [mode, tokens] of slices) {
+        if (!tokens.total) continue;
+        const usage = splitUsage(tokens, i, count);
+        const timestamp = new Date(+now - item.hoursAgo * 3_600_000 - rows.length * 47_000).toISOString();
+        rows.push({
+          session_id: item.session_id, turn_id: item.session_id + "-turn-" + i, id: item.session_id + "-" + rows.length,
+          timestamp, project_path: item.project_path, model: item.model, source: item.source, agent_type: item.agent_type,
+          confidence: item.confidence, total: usage.total, usage, service_mode: mode,
+          service_tier: {fast:"priority",ultrafast:"ultrafast",standard:"default",unknown:""}[mode],
+          mode_source: "synthetic", mode_assumed: mode === "unknown"
+        });
+      }
+    }
+    return rows;
+  }).sort((a, b) => b.timestamp.localeCompare(a.timestamp) || a.id.localeCompare(b.id));
+
+  function demoExportRows(url) {
+    const { start, end } = requestedBounds(url), q = url.searchParams;
+    const query = (q.get("q") || "").trim().toLowerCase(), empty = q.get("empty");
+    const mode = q.get("mode"), task = q.get("task");
+    const fields = ["model", "source", "agent_type", "project", "confidence", "session_id"];
+    const matches = ledger.filter((row) => {
+      const ts = Date.parse(row.timestamp);
+      if ((start && ts < +start) || (end && ts >= +end)) return false;
+      const item = metadata.get(row.session_id);
+      if (task && rootOf(row.session_id) !== rootOf(task)) return false;
+      if (query && ![item.title, item.session_id, item.project_path, item.model, item.source]
+          .some((value) => (value || "").toLowerCase().includes(query))) return false;
+      for (const key of fields) {
+        const actual = key === "project" ? row.project_path : row[key];
+        if (empty === key && actual || q.get(key) && q.get(key) !== actual) return false;
+      }
+      const speed = row.service_mode;
+      if (mode === "fast") return speed === "fast" || speed === "ultrafast";
+      if (mode === "fast_only") return speed === "fast";
+      if (mode === "regular") return speed === "standard" || speed === "unknown";
+      return !mode || mode === speed;
+    });
+    if (task && rootOf(task) !== task && !matches.some(e => e.session_id === task)) return [];
+    return matches;
+  }
+
+  function groupBy(rows, keyOf) {
+    const groups = new Map();
+    for (const row of rows) {
+      const key = keyOf(row);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return groups;
+  }
+  function modeTotals(rows) {
+    const modes = {regular:zeroUsage(),fast:zeroUsage(),ultrafast:zeroUsage(),unknown:zeroUsage()};
+    for (const row of rows) {
+      const mode = row.service_mode;
+      const bucket = mode === "fast" || mode === "ultrafast" ? "fast" : "regular";
+      modes[bucket] = addUsage(modes[bucket], row.usage);
+      if (mode === "ultrafast" || mode === "unknown") modes[mode] = addUsage(modes[mode], row.usage);
+    }
+    return modes;
+  }
+  const byUsage = (a, b) => b.usage.total - a.usage.total || a.key.localeCompare(b.key);
+  const pageNumber = (value, fallback = 0) => {
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 && value ? n : fallback;
+  };
+
+  function pricedRows(url) {
+    const weighted = url.searchParams.get("cost_basis") === "codex_fast_weighted";
+    return demoExportRows(url).map(row => ({
+      ...row, estimate: demoEstimate(modeTotals([row]), row.model, weighted)
+    }));
+  }
+
+  // Sum already-rounded event prices in nano-USD just once per dimension.
+  function sumEstimates(estimates) {
+    const out = { priced_tokens: 0, unpriced_tokens: 0, reasons: [] };
+    const keys = ["usd", "regular_input_usd", "cached_input_usd", "cache_write_input_usd", "output_usd",
+      "standard_base_usd", "fast_surcharge_usd", "regular_mode_usd", "fast_mode_usd", "ultrafast_mode_usd"];
+    for (const key of keys) {
+      const nano = estimates.reduce((sum, e) => sum + Math.round(Number(e[key]) * 1e9), 0);
+      out[key] = (nano / 1e9).toFixed(9);
+    }
+    for (const e of estimates) {
+      out.priced_tokens += e.priced_tokens;
+      out.unpriced_tokens += e.unpriced_tokens;
+      for (const reason of e.reasons) {
+        const match = out.reasons.find(r => r.kind === reason.kind && r.model === reason.model);
+        if (match) match.tokens += reason.tokens;
+        else out.reasons.push({ ...reason });
+      }
+    }
+    out.coverage_ratio = out.priced_tokens / (out.priced_tokens + out.unpriced_tokens || 1);
+    return out;
+  }
+
+  // Historical charts simulate a continuous workload, separate from the
+  // example sessions. Once a search or session filter is active, all panels
+  // must use exactly those events, including empty result sets.
+  function sampleChart(url, endpoint) {
+    const rows = pricedRows(url);
+    const totals = events => {
+      const modes = modeTotals(events);
+      return { modes, usage: addUsage(modes.regular, modes.fast), estimate: sumEstimates(events.map(e => e.estimate)) };
+    };
+    const { usage, modes, estimate } = totals(rows);
+    if (endpoint === "/api/v1/summary") {
+      return { usage, modes, unattributed: zeroUsage(), grand_total: usage.total, event_count: rows.length,
+        session_count: new Set(rows.map(row => row.session_id)).size, coverage_incomplete: false };
+    }
+    const hourly = endpoint === "/api/v1/timeseries" && url.searchParams.get("bucket") === "hour";
+    const boundaries = hourly ? transitionBoundaries(url) : null;
+    const series = hourly ? hourlyPoints(url, boundaries) : dailyPoints(url);
+    const points = series.map(({time, date}, index) => {
+      const start = new Date(time), stop = new Date(time);
+      if (hourly) stop.setTime(boundaries?.[index + 1]?.getTime() ?? +start + 3_600_000);
+      else stop.setDate(stop.getDate() + 1);
+      return { time, date, ...totals(rows.filter(e => Date.parse(e.timestamp) >= +start && Date.parse(e.timestamp) < +stop)) };
+    });
+    if (endpoint === "/api/v1/timeseries") return seriesPayload(url, hourly ? "hour" : "day", boundaries, points);
+    return {
+      basis: url.searchParams.get("cost_basis") || "current_standard_api_text_token_prices", currency: "USD",
+      catalog_as_of: priceBook.as_of, fast_rules_as_of: priceBook.fast_rules_as_of,
+      bucket: "day", models: Array.from(groupBy(rows, e => e.model), ([key, events]) => ({key, ...totals(events)})),
+      modes, summary: estimate, points
     };
   }
 
   function breakdown(url) {
     const dimension = url.searchParams.get("dimension") || "model";
-    const source = { model: models, source: sources, agent_type: agents, project: projects, thread: threads }[dimension] || models;
-    const requested = url.searchParams.get(dimension);
-    const entries = requested ? source.filter((item) => item.key === requested) : source;
-    if (promo) {
-      const { usage, fast_share } = summary(url);
-      const eventScale = usage.total / 2_380_000_000;
-      return { dimension, items: entries.map((item) => ({ key: item.key, usage: scaledUsage(usage, item.share), fast_share, events: Math.max(1, Math.round(item.events * eventScale)), sessions: Math.max(1, Math.round(item.sessions * Math.min(1, eventScale * 1.6))) })) };
-    }
-    return { dimension, items: entries.map((item) => ({ key: item.key, usage: scaledUsage(baseUsage, item.share * filterScale(url)), events: item.events, sessions: item.sessions })) };
+    const rows = demoExportRows(url);
+    const items = Array.from(groupBy(rows, row => {
+      if (dimension === "thread") return metadata.get(row.session_id).title;
+      if (dimension === "provenance") return "session_jsonl";
+      return row[dimension === "project" ? "project_path" : dimension] || "";
+    }), ([key, events]) => {
+      const modes = modeTotals(events);
+      return {key, modes, usage:addUsage(modes.regular,modes.fast), events:events.length,
+        sessions:new Set(events.map(row => row.session_id)).size};
+    }).sort(byUsage);
+    const limit = pageNumber(url.searchParams.get("limit"), 25);
+    return { dimension, total_tokens: rows.reduce((sum, row) => sum + row.total, 0),
+      total_groups: items.length, items: items.slice(0, limit && limit <= 500 ? limit : 25) };
   }
 
-  function sessionPayload(url) {
-    return { items: sessions.filter((item) => {
-      for (const key of ["model", "source", "agent_type", "project", "confidence"]) {
-        const expected = url.searchParams.get(key);
-        const actual = key === "project" ? item.project_path : item[key];
-        if (expected && actual !== expected) return false;
-      }
-      const sessionID = url.searchParams.get("session_id");
-      if (sessionID && item.session_id !== sessionID) return false;
-      const query = (url.searchParams.get("q") || "").trim().toLocaleLowerCase();
-      if (query && ![item.title, item.session_id, item.project_path, item.model, item.source]
-        .some((value) => String(value || "").toLocaleLowerCase().includes(query))) return false;
-      return true;
-    }).map(({ share, hoursAgo, tokens, parent, ...item }) => {
-      return {
-        ...item,
-        parent_id: parent || "",
-        usage: promo ? promoComposition(tokens) : scaledUsage(baseUsage, share),
-        fast_share: promo ? .12 + (tokens / 1e6 % 7) / 25 : .25,
-        estimate: {},
-        last_usage: new Date(now.getTime() - hoursAgo * 3_600_000).toISOString()
-      };
-    }) };
+  function sessionPayload(url, rows = pricedRows(url), paginate = true) {
+    const items = Array.from(groupBy(rows, row => row.session_id), ([id, events]) => {
+      const { share, hoursAgo, tokens, parent, ...item } = metadata.get(id);
+      const modes = modeTotals(events);
+      return { ...item, parent_id: parent || "", models:[item.model], modes,
+        usage:addUsage(modes.regular,modes.fast), event_count:events.length,
+        estimate:sumEstimates(events.map(e => e.estimate)), last_usage:events[0].timestamp };
+    });
+    const offset = pageNumber(url.searchParams.get("offset"));
+    const limit = pageNumber(url.searchParams.get("limit"), 100);
+    return { items: paginate ? items.slice(offset,offset+(limit && limit <= 500 ? limit : 100)) : items,
+      data_revision: "demo-1" };
   }
 
-  function sessionTree(url) {
-    const matches = withModes(sessionPayload(url), url).items;
+  function sessionTree(url, rows = pricedRows(url)) {
+    const matches = sessionPayload(url, rows, false).items;
     const nodes = new Map(matches.map((item) => [item.session_id, item]));
-    const metadata = new Map(sessions.map((item) => [item.session_id, item]));
     for (const item of matches) {
       let id = item.parent_id;
       while (id && !nodes.has(id)) {
@@ -523,6 +646,7 @@
         }
         if (child.last_usage > node.last_usage) node.last_usage = child.last_usage;
       }
+      node.subtree_estimate = sumEstimates([node.estimate, ...kids.map(k => k.subtree_estimate)]);
     }
     const roots = children.get("") || [];
     for (const root of roots) total(root, 0);
@@ -541,11 +665,149 @@
     return { items, root_count: roots.length, offset, limit, data_revision: "demo-1" };
   }
 
+  function analytics(url) {
+    const query = new URL(url);
+    const basis = query.searchParams.get("cost_basis") || "codex_fast_weighted";
+    query.searchParams.set("cost_basis", basis);
+    const rows = pricedRows(query);
+    const requested = query.searchParams.get("task");
+    const taskOf = e => rootOf(e.session_id);
+    const roleOf = e => taskOf(e) === e.session_id ? "main" : "subagent";
+    function metric(key, events) {
+      const m = { key, events:events.length, usage:zeroUsage(), estimate:sumEstimates(events.map(e => e.estimate)),
+        child_tokens:0, unknown_tokens:0, accelerated_tokens:0, gap_tokens:0 };
+      for (const e of events) {
+        m.usage = addUsage(m.usage, e.usage);
+        if (roleOf(e) === "subagent") m.child_tokens += e.total;
+        if (e.service_mode === "unknown") m.unknown_tokens += e.total;
+        if (["fast","ultrafast"].includes(e.service_mode)) m.accelerated_tokens += e.total;
+        if (e.confidence !== "exact") m.gap_tokens += e.total;
+      }
+      if (events.length) {
+        m.first = Math.floor(Date.parse(events.at(-1).timestamp)/1000);
+        m.last = Math.floor(Date.parse(events[0].timestamp)/1000);
+      }
+      return m;
+    }
+    const partition = keyOf => Array.from(groupBy(rows,keyOf), ([key, events]) => metric(key, events)).sort(byUsage);
+    const tasks = partition(taskOf).map(m => ({ ...m, title: metadata.get(m.key).title }));
+    const pageOffset = (key, n) => {
+      const value = pageNumber(query.searchParams.get(key));
+      return value < n ? value : 0;
+    };
+    const offset = pageOffset("offset", tasks.length);
+    const report = {
+      basis, data_revision:"demo-1", summary:metric("total",rows),
+      models:partition(e => e.model), modes:partition(e => e.service_mode), roles:partition(roleOf),
+      strategies:partition(e => e.model + " · " + e.service_mode), tasks:tasks.slice(offset,offset+12),
+      offset, task_count:tasks.length, events_offset:0,
+      ...demoFindings(rows, query)
+    };
+    if (requested && tasks.length) {
+      query.searchParams.delete("offset");
+      query.searchParams.delete("limit");
+      report.selected = tasks[0].key;
+      report.members = sessionTree(query, rows).items;
+      const index = report.events_offset = pageOffset("events_offset", rows.length);
+      report.timeline = rows.slice(index,index+30).map(e => {
+        const event = { ...e, mode:e.service_mode };
+        if (e.confidence === "exact" && rateFor(e.model)?.long_context) {
+          event.standard_request_estimate = demoEstimate(modeTotals([e]),e.model,false,true);
+        }
+        return event;
+      });
+    }
+    return report;
+  }
+
+  // Findings use only active dates in this synthetic sample. No quota data
+  // or simulated diagnoses are injected when there is insufficient history.
+  function demoFindings(rows, url) {
+    const days = groupBy(rows, e => dateKey(new Date(e.timestamp)));
+    const visibleDays = [...days.keys()];
+    const { start } = requestedBounds(url);
+    if (rows.length && start && !/T/.test(url.searchParams.get("since") || "")) {
+      const history = new URL(url), prior = new Date(start);
+      prior.setDate(prior.getDate() - 7);
+      history.searchParams.delete("date");
+      history.searchParams.set("since", dateKey(prior));
+      history.searchParams.set("until", dateKey(start));
+      const samples = groupBy(demoExportRows(history), e => dateKey(new Date(e.timestamp)));
+      for (const [day, events] of samples) days.set(day, events);
+    }
+    const findings = [];
+    let baseline_days = 0;
+    function stats(events) {
+      const modes = modeTotals(events), usage = addUsage(modes.regular, modes.fast);
+      return { usage, cache:usage.cached_input/(usage.input || 1), speed:modes.fast.total/(usage.total || 1),
+        delegation: events.reduce((n,e) => n + (metadata.get(e.session_id).parent ? e.total : 0),0)/(usage.total || 1) };
+    }
+    for (const day of visibleDays) {
+      const today = days.get(day);
+      const cursor = rangeDate(day), prior = [];
+      for (let i=0; i<7; i++) {
+        cursor.setDate(cursor.getDate()-1);
+        const samples = days.get(dateKey(cursor));
+        if (samples?.length) prior.push(samples);
+      }
+      const samples = prior.length;
+      baseline_days = Math.max(samples, baseline_days);
+      if (samples < 3) continue;
+      const history = prior.flat(), current = stats(today), past = stats(history);
+      const mean = past.usage.total / samples, value = current.usage.total;
+      if (value >= 2*mean && value-mean >= 10000) {
+        const drivers = [];
+        for (const [kind, keyOf] of [["task",e=>rootOf(e.session_id)],["model",e=>e.model],["project",e=>e.project_path]]) {
+          const totals = new Map();
+          for (const e of today) totals.set(keyOf(e),(totals.get(keyOf(e)) || 0)+e.total);
+          for (const e of history) totals.set(keyOf(e),(totals.get(keyOf(e)) || 0)-e.total/samples);
+          const [key,delta] = [...totals].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0]))[0];
+          if (delta>0) drivers.push({kind,key,delta,title:kind==="task"?metadata.get(key).title:""});
+        }
+        findings.push({day,kind:"volume",samples,value,baseline:mean,drivers});
+      }
+      if (past.usage.input>=10000 && current.usage.input>=10000 && past.cache-current.cache>=.2-1e-12)
+        findings.push({day,kind:"cache",samples,value:current.cache,baseline:past.cache});
+      for (const kind of ["speed","delegation"]) {
+        if (value>=10000 && current[kind]>=.5 && current[kind]-past[kind]>=.25-1e-12)
+          findings.push({day,kind,samples,value:current[kind],baseline:past[kind]});
+      }
+    }
+    return { findings,baseline_days };
+  }
+
+  function normalizeOverrides(overrides) {
+    if (typeof overrides !== "object" || !overrides || Array.isArray(overrides)) throw new Error("Invalid overrides");
+    const normalized = Object.create(null);
+    const fields = ["input_usd_per_million", "cached_input_usd_per_million", "cache_write_input_usd_per_million", "output_usd_per_million"];
+    for (const [name, entry] of Object.entries(overrides)) {
+      const key = name.trim().toLowerCase();
+      if (!key || key.length > 200 || /[\x00\r\n]/.test(key) || Object.hasOwn(normalized, key)
+        || (builtInRate(key) && key !== "codex-auto-review")) throw new Error("Invalid override model");
+      const alias = entry.alias_of?.trim().toLowerCase();
+      if (alias) {
+        const target = builtInRate(alias);
+        if (!target || fields.some(field => entry[field]?.trim())) throw new Error("Invalid alias");
+        normalized[key] = { alias_of: target.model };
+      } else {
+        normalized[key] = {};
+        for (const field of fields) {
+          const value = entry[field]?.trim();
+          if (!/^\d+(?:\.\d{1,3})?$/.test(value) || Math.trunc(Number(value)) > 1_000_000) throw new Error("Invalid rate");
+          normalized[key][field] = value;
+        }
+      }
+    }
+    return normalized;
+  }
+
   function pricingPayload() {
     return {
       basis: "current_standard_api_text_token_prices",
       currency: "USD",
-      catalog_as_of: "2026-12-18",
+      catalog_as_of: priceBook.as_of,
+      fast_rules_as_of: priceBook.fast_rules_as_of,
+      fast_rules_source: priceBook.fast_rules_source,
       catalog,
       overrides: pricingOverrides,
       unpriced_models: !diagnostics || pricingOverrides["internal-review"] ? [] : [{ key: "internal-review", usage: scaledUsage(baseUsage, .12), events: 9, sessions: 3 }]
@@ -553,7 +815,18 @@
   }
 
   const promoUpdate = promo && params.get("update") === "available";
-  const demoUpdates = promo ? { current_version: "2.9.1", latest_version: promoUpdate ? "2.9.2" : "2.9.1", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/codex-usage", default_download_dir: "~/Downloads/codex-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "2.9.1-demo", latest_version: "2.9.1", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", custom_download_dir: "", can_open_download_dir: false };
+  const demoUpdates = promo ? { current_version: "3.0.0", latest_version: promoUpdate ? "3.0.1" : "3.0.0", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: promoUpdate, can_install: true, phase: "idle", download_dir: "~/Downloads/codex-usage", default_download_dir: "~/Downloads/codex-usage", custom_download_dir: "", can_open_download_dir: false } : { current_version: "3.0.0-demo", latest_version: "3.0.0", release_url: "https://github.com/zJay26/codex-usage/releases", auto_check: true, available: false, can_install: false, phase: "idle", download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", default_download_dir: "C:\\Users\\Demo\\Downloads\\codex-usage", custom_download_dir: "", can_open_download_dir: false };
+  function seriesPayload(url, bucket, boundaries, points) {
+    let window = null;
+    if (bucket === "hour" && url.searchParams.get("date")) {
+      const start = rangeDate(url.searchParams.get("date"));
+      const end = boundaries?.at(-1) || new Date(+start + points.length * 3_600_000);
+      window = { date: dateKey(start), start, end, complete_hours: boundaries ? boundaries.length - 1 : points.length };
+      if (boundaries) window.boundaries = boundaries;
+    }
+    return { bucket, points, window };
+  }
+
   async function syntheticFetch(input, init = {}) {
     const raw = typeof input === "string" ? input : input.url;
     const url = new URL(raw, root.location.href);
@@ -570,7 +843,7 @@
       return jsonResponse(demoUpdates);
     }
     if (endpoint === "/api/v1/status") return jsonResponse({
-      version: "2.9.1-demo", scanning: false,
+      version: "3.0.0-demo", scanning: false,
       status: {
         machine: promo ? { id: "workstation", label: "Workstation · Windows 11", hostname: "workstation", os: "windows", arch: "amd64" } : { id: "synthetic-machine", label: "Synthetic Windows · demo", hostname: "synthetic-host", os: "windows", arch: "amd64" },
         last_scan: now.toISOString(), accounting_mode: "jsonl_only", otel_active: false,
@@ -578,22 +851,26 @@
         codex_homes: [{ path: promo ? "~/.codex" : "synthetic://codex-home", last_scan: now.toISOString(), files_scanned: promo ? 346 : 26 }]
       }
     });
+    const q = url.searchParams;
+    if (!["", "regular", "fast", "fast_only", "ultrafast", "unknown"].includes(q.get("mode") || "") ||
+        !["", "model", "project", "source", "agent_type"].includes(q.get("empty") || "") ||
+        !["", "current_standard_api_text_token_prices", "codex_fast_weighted"].includes(q.get("cost_basis") || "") ||
+        (endpoint === "/api/v1/breakdown" && !["model","source","agent_type","project","thread","confidence","provenance"].includes(q.get("dimension") || "model")) ||
+        Array.from((q.get("q") || "").trim()).length > 200) return jsonResponse({error: "Invalid filter"}, 400);
+    if (["/api/v1/summary", "/api/v1/cost-estimate", "/api/v1/timeseries"].includes(endpoint) &&
+        (q.get("q")?.trim() || q.get("empty") || q.get("session_id") || q.get("task"))) {
+      return jsonResponse(sampleChart(url, endpoint));
+    }
     if (endpoint === "/api/v1/summary") return jsonResponse(withModes(summary(url),url));
     if (endpoint === "/api/v1/cost-estimate") return jsonResponse(withModes(costEstimate(url),url));
     if (endpoint === "/api/v1/timeseries") {
       const bucket = url.searchParams.get("bucket") === "hour" ? "hour" : "day";
       const boundaries = bucket === "hour" ? transitionBoundaries(url) : null;
       const points = bucket === "hour" ? hourlyPoints(url, boundaries) : dailyPoints(url).map((point) => ({ time: point.time, date: point.date, usage: point.usage }));
-      let window = null;
-      if (bucket === "hour" && url.searchParams.get("date")) {
-        const start = rangeDate(url.searchParams.get("date"));
-        const end = boundaries?.at(-1) || new Date(+start + points.length * 3_600_000);
-        window = { date: dateKey(start), start, end, complete_hours: boundaries ? boundaries.length - 1 : points.length };
-        if (boundaries) window.boundaries = boundaries;
-      }
-      return jsonResponse(withModes({ bucket, points, window },url));
+      return jsonResponse(withModes(seriesPayload(url, bucket, boundaries, points),url));
     }
-    if (endpoint === "/api/v1/breakdown") return jsonResponse(withModes(breakdown(url),url));
+    if (endpoint === "/api/v1/breakdown") return jsonResponse(breakdown(url));
+    if (endpoint === "/api/v1/analytics") return jsonResponse(analytics(url));
     if (endpoint === "/api/v1/dimensions") return jsonResponse({
       models: models.map((item) => item.key),
       sources: sources.map((item) => item.key),
@@ -601,15 +878,15 @@
     });
     if (endpoint === "/api/v1/session-tree") return jsonResponse(sessionTree(url));
     if (endpoint === "/api/v1/sessions") {
-      const payload = withModes(sessionPayload(url),url);
+      const payload = sessionPayload(url);
       if (["0", "false"].includes((url.searchParams.get("include_estimate") || "").toLowerCase())) {
         payload.items = payload.items.map(({ estimate, ...item }) => item);
       }
       return jsonResponse(payload);
     }
     if (endpoint === "/api/v1/session-estimates") {
-      const payload = withModes(sessionPayload(url),url);
-      return jsonResponse({ items: payload.items.map((item) => ({ session_id: item.session_id, estimate: item.estimate })) });
+      const payload = sessionPayload(url);
+      return jsonResponse({ data_revision: payload.data_revision, items: payload.items.map((item) => ({ session_id: item.session_id, estimate: item.estimate })) });
     }
     if (endpoint === "/api/v1/warnings") return jsonResponse({ items: diagnostics ? [
       { created_at: now.toISOString(), first_seen: new Date(now.getTime() - 86_400_000).toISOString(), occurrences: 1, kind: "fork_replay_detected", path: "synthetic://rollout", detail: "Synthetic copied parent history was skipped and the JSONL index was rebuilt." },
@@ -618,7 +895,7 @@
     if (endpoint === "/api/v1/pricing" && method === "GET") return jsonResponse(pricingPayload());
     if (endpoint === "/api/v1/pricing/overrides" && method === "PUT") {
       try {
-        pricingOverrides = JSON.parse(init.body || "{}").overrides || {};
+        pricingOverrides = normalizeOverrides(JSON.parse(init.body || "{}").overrides || {});
         return jsonResponse(pricingPayload());
       } catch {
         return jsonResponse({ error: "Invalid synthetic request body" }, 400);
@@ -633,16 +910,6 @@
   syntheticFetch.__codexUsageOriginal = originalFetch;
   root.fetch = syntheticFetch;
 
-  function demoExportRows(url) {
-    return withModes(sessionPayload(url),url).items.flatMap((item) => {
-      const knownRegular = subtractUsage(item.modes.regular, item.modes.unknown);
-      const fastOnly = subtractUsage(item.modes.fast, item.modes.ultrafast);
-      return [["standard",knownRegular],["fast",fastOnly],["ultrafast",item.modes.ultrafast],["unknown",item.modes.unknown]].filter(([,usage])=>usage.total>0).map(([mode,usage])=>({
-        session_id:item.session_id,turn_id:item.session_id+"-"+mode,project_path:item.project_path,model:item.model,source:item.source,
-        total:usage.total,usage,service_mode:mode,service_tier:{fast:"priority",ultrafast:"ultrafast",standard:"default",unknown:""}[mode],mode_source:"synthetic",mode_assumed:mode==="unknown"
-      }));
-    });
-  }
   function exportData(format, requestPath) {
     const rows = demoExportRows(new URL(requestPath || root.location.href,root.location.href));
     if (format === "csv") {

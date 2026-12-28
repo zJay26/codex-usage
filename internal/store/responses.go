@@ -81,8 +81,21 @@ func (s *Store) FillTurnModel(ctx context.Context, home, session, turn, name str
 	return err
 }
 
+// FillResponseModel permits an explicit replay to fill a missing model, but
+// never reprices an already identified request. Historical parser upgrades
+// use BackfillEvent at the first recorded position instead.
+func (s *Store) FillResponseModel(ctx context.Context, id, home, session, turn, name string) error {
+	if name == "" {
+		return nil
+	}
+	_, err := s.writer().ExecContext(ctx, `UPDATE usage_events SET model=?
+        WHERE id=? AND codex_home=? AND session_id=? AND turn_id=? AND model='' AND provenance='session_jsonl'`,
+		name, id, home, session, turn)
+	return err
+}
+
 // BackfillEvent 通过稳定事件标识补录元数据，保留用量向量、时间和请求归属。
-func (s *Store) BackfillEvent(ctx context.Context, id, home, session, turn, name string, mode model.ServiceMode) error {
+func (s *Store) BackfillEvent(ctx context.Context, id, path, home, session, turn, name string, mode model.ServiceMode) error {
 	applied := mode.ModeSource == "jsonl_thread_settings"
 	if !applied && name == "" {
 		return nil
@@ -92,10 +105,10 @@ func (s *Store) BackfillEvent(ctx context.Context, id, home, session, turn, name
 		service_mode=CASE WHEN ? AND mode_source NOT GLOB 'jsonl_*' THEN ? ELSE service_mode END,
 		service_tier=CASE WHEN ? AND mode_source NOT GLOB 'jsonl_*' THEN ? ELSE service_tier END,
 		mode_source=CASE WHEN ? AND mode_source NOT GLOB 'jsonl_*' THEN ? ELSE mode_source END
-		WHERE id=? AND codex_home=? AND session_id=? AND turn_id=? AND provenance='session_jsonl'
+		WHERE id=? AND origin_path=? AND codex_home=? AND session_id=? AND turn_id=? AND provenance='session_jsonl'
 		AND ((?<>'' AND model<>?) OR (? AND mode_source NOT GLOB 'jsonl_*'))`,
 		name, applied, mode.ServiceMode, applied, mode.ServiceTier, applied, mode.ModeSource,
-		id, home, session, turn, name, name, applied)
+		id, path, home, session, turn, name, name, applied)
 	return err
 }
 

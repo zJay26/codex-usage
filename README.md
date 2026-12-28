@@ -26,7 +26,9 @@ https://github.com/user-attachments/assets/b3e96d2b-8606-4e96-ad98-9f360ffbce44
 
 [亲手试用在线 Demo](https://zjay26.github.io/codex-usage/?lang=zh-CN) · [高清演示视频](docs/media/codex-usage-demo-zh.mp4) · [宣传片](docs/media/codex-usage-promo-zh.mp4)（[竖屏版](docs/media/codex-usage-promo-zh-vertical.mp4)）
 
-> 演示使用完整定价、无异常记录的合成数据，直接录制当前 Dashboard。在线 Demo 不读取你的文件、不设 Cookie、无埋点或外部请求。
+> 视频展示基础操作。在线 Demo 使用合成数据，历史图表模拟用量，分析页和导出使用示例会话。Demo 不读取你的文件、不设 Cookie、无埋点。
+
+**v3.0 新增「分析」**。选中一次任务，查看主任务和每个子任务分别花了多少，追踪到轮次与事件。对比模型和加速方式，检查哪一天用量突增、哪些任务贡献最大。[使用指南和性能实测](docs/analysis-v3.md) · [价格与估算口径](docs/pricing.md)
 
 ## 快速开始
 
@@ -108,7 +110,7 @@ Windows、Linux / WSL、macOS 均可使用，一个程序即可安装，无需�
 | 运行模式 | 分别筛选常规、Fast 和 Ultrafast，比较各模式的原始 Token 和加权费用 |
 | 每日与小时下钻 | 连续趋势、月历、零用量日、小时分布与模型组成；远程浏览器遵循统一计量时区，正确区分夏令时重复小时 |
 | 多维用量归属 | 按模型、来源、项目、Thread、Session，以及主任务、Subagent、Guardian、Memory 理解消耗 |
-| 主任务与子任务树 | 折叠查看明确父子关系，区分本任务与含子任务用量；费用列仅计本任务 |
+| 主任务与子任务树 | 展开父子关系，分别查看本任务与含子任务的 Token 和估算费用 |
 | 搜索、筛选与导出 | 搜索任务标题、Session ID、项目、模型或来源，组合日期 / 模式 / Agent 等筛选，一键导出当前范围的 JSON / CSV |
 | 可配置的模型定价 | 内置 GPT-6.3 Astra、GPT-6.2 Sol、GPT-6.2 Astra 等模型的公开价格，支持本机模型映射、自定义单价和未定价用量提示 |
 | 顺手的界面 | 中英双语、明暗主题、字体与密度设置、减少动态效果、手机适配；统计与费用始终跟随同一筛选范围 |
@@ -196,11 +198,11 @@ Codex 状态库只用于发现 rollout 路径并补充标题、项目等 metadat
 
 后台服务启动时先扫描一次，之后每 30 秒只检查普通和压缩日志的路径与文件大小；检测到变化才执行增量扫描，无变化时每 10 分钟兜底扫描。Dashboard 使用独立只读连接查询同一个本机 SQLite，扫描写入不会再把页面查询堵在单一连接后。没有任何中心服务器，也没有跨电脑同步；要看两台电脑，就分别打开两台电脑的 Dashboard。
 
-Dashboard 固定为“概览 / 每日 / 明细”三个一级视图。概览默认显示最近 7 个计量自然日；每日视图补齐零用量日期并支持月历与小时下钻；明细视图提供模型、来源、Agent、项目、Thread 等维度，以及 Session 列表／任务树切换。
+Dashboard 有“概览 / 每日 / 明细 / 分析”四个视图。分析页支持任务成本拆分、用量异常和分组对比。概览默认显示最近 7 个计量自然日；每日视图补齐零用量日期并支持月历与小时下钻；明细视图提供模型、来源、Agent、项目、Thread 等维度，以及 Session 列表／任务树切换。
 
 在概览选择“自定义”，输入精确到分钟的开始、结束时间，再点击“查询用量”，即可查看区间内的总 Token、精确总量及 API 等价成本。“现在”将结束时间填为当前分钟，点击查询后生效。输入按页脚的计量时区解释，统计包含开始时刻、不包含结束时刻；修改输入后，下方仍保留上次查询结果，直到再次查询。夏令时重复分钟取首次出现，不存在的分钟会报错。API 的 `since` / `until` 同时支持 `YYYY-MM-DDTHH:mm`（计量时区）和带偏移的 RFC3339；费用接口可用 `fill_days=0` 跳过零用量日补齐，以查询任意跨度。
 
-任务树只使用 JSONL 或 Codex 状态库中明确的父子元数据，fork 来源单独显示。分页按根任务进行，子任务跟随父任务；筛选范围外的祖先仅用于展示结构，不增加用量。每行 Token 与费用属于本任务，“含子任务”的 Token 合计覆盖当前筛选范围内的整个子树；不要把每一行子树合计再次相加。缺失父任务或循环关系会作为独立根节点显示并标注。
+任务树只使用 JSONL 或 Codex 状态库中明确的父子元数据，fork 来源单独显示。分页按根任务进行，子任务跟随父任务；筛选范围外的祖先仅用于展示结构，不增加用量。每行分别显示自身与含子任务的 Token 和费用，后者覆盖当前筛选范围内的整个子树。不要把每一行子树合计再次相加。缺失父任务或循环关系会作为独立根节点显示并标注。
 
 查询使用持久化的数据版本和 SQLite 读取快照，让 Session 行与费用来自同一版数据；外部定价配置变更也会使缓存失效。搜索先确定匹配的 Session，再统一应用日期、模型、模式等筛选到 Token、费用和导出。Session 查询先选页内任务并聚合其事件，再关联元数据；测量方法和本机延迟对比见 [查询一致性与性能](docs/accounting-v2.6.md#query-consistency-and-performance)。
 
@@ -212,25 +214,30 @@ Dashboard 可分别筛选常规、Fast 和 Ultrafast。原始 Token 直接按日
 
 费用在查询时流式读取已经过去重、归属规则筛选后的规范事件，不写入 SQLite，也不会改变原有 Token 统计。计算使用定点 nano-USD：Cached Input 与 Cache Write 从 Input 中扣除，Reasoning 已包含在 Output 中，不会重复收费。
 
-内置 Standard 短上下文文本价格目录更新于 **2026-12-18**，单位为 USD / 1M Token。
+<!-- pricing:start -->
+
+内置 Standard 短上下文文本价格目录更新于 **2026-12-29**，单位为 USD / 1M Token。[价格库与估算假设](docs/pricing.md)
 
 | 模型 | Input | Cached | Cache Write | Output |
 |---|---:|---:|---:|---:|
 | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
-| [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
 | [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
+| [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) | 1.00 | 0.05 | 1.25 | 5.00 |
+| [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
 | [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) | 2.00 | 0.20 | 2.50 | 10.00 |
 | [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | 0.10 | 0.01 | 0.125 | 0.50 |
 | [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | 5.00 | 0.50 | 6.25 | 30.00 |
 | [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra) | 2.00 | 0.20 | 2.50 | 12.00 |
 | [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | 0.20 | 0.02 | 0.25 | 1.20 |
 | [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5) | 5.00 | 0.50 | 未公开 | 30.00 |
-| [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) | 2.50 | 0.25 | 未公开 | 15.00 |
 | [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) | 0.75 | 0.075 | 未公开 | 4.50 |
+| [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) | 2.50 | 0.25 | 未公开 | 15.00 |
 | [GPT-5.3-Codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex) | 1.75 | 0.175 | 未公开 | 14.00 |
 | [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | 1.75 | 0.175 | 未公开 | 14.00 |
+
+<!-- pricing:end -->
 
 GPT-6.3 Astra 和两款 GPT-6.2 模型的 Cache Write 使用 30 分钟缓存写入价。日志中的合计数不足以判定每次请求的上下文档位和缓存保留时长，估算统一采用上表基价。页面同时给出定价覆盖率和未定价原因。
 

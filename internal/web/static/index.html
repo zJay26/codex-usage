@@ -11,6 +11,7 @@
   <link rel="icon" type="image/svg+xml" sizes="any" href="/icon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/analytics.css">
 </head>
 <body>
   <a class="skip-link" href="#mainContent" data-i18n="skip.main">跳到主要内容</a>
@@ -23,9 +24,10 @@
       </button>
 
       <nav class="primary-nav" role="tablist" aria-label="主要视图" data-i18n-aria-label="nav.label">
-        <button id="tab-overview" class="nav-tab pressable active" type="button" role="tab" aria-selected="true" aria-controls="view-overview" tabindex="0" data-view="overview" data-i18n="nav.overview">概览</button>
-        <button id="tab-daily" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-daily" tabindex="-1" data-view="daily" data-i18n="nav.daily">每日</button>
-        <button id="tab-details" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-details" tabindex="-1" data-view="details" data-i18n="nav.details">明细</button>
+        <button id="tab-overview" class="nav-tab pressable active" type="button" role="tab" aria-selected="true" aria-controls="view-overview" tabindex="0" data-view="overview"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v10H3z M14 3h7v5h-7z M3 17h7v4H3z M14 12h7v9h-7z"/></svg><span data-i18n="nav.overview">概览</span></button>
+        <button id="tab-daily" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-daily" tabindex="-1" data-view="daily"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2z M7 3v4m10-4v4M3 10h18 M8 14h2m4 0h2m-8 3h2"/></svg><span data-i18n="nav.daily">每日</span></button>
+        <button id="tab-details" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-details" tabindex="-1" data-view="details"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10"/></svg><span data-i18n="nav.details">明细</span></button>
+        <button id="tab-analytics" class="nav-tab pressable" type="button" role="tab" aria-selected="false" aria-controls="view-analytics" tabindex="-1" data-view="analytics"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18 M7 16l4-6 4 2 6-8 M16 4h5v5"/></svg><span data-i18n="nav.analytics">分析</span></button>
       </nav>
 
       <div class="top-actions">
@@ -34,23 +36,28 @@
           <span><small data-i18n="machine.current">当前电脑</small><strong id="machineLabel" data-i18n="common.loading">正在读取…</strong></span>
         </div>
         <button class="icon-button pressable locale-button" id="localeButton" type="button" aria-label="Switch to English" title="Switch to English" data-i18n-aria-label="action.language" data-i18n-title="action.language"><span data-i18n="action.languageShort">EN</span></button>
-        <button class="icon-button pressable" id="themeButton" type="button" aria-label="切换明暗主题" title="切换明暗主题" data-i18n-aria-label="action.theme" data-i18n-title="action.theme"><span aria-hidden="true">◐</span></button>
+        <button class="icon-button pressable" id="themeButton" type="button" aria-label="切换明暗主题" title="切换明暗主题" data-i18n-aria-label="action.theme" data-i18n-title="action.theme"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
         <button class="icon-button pressable settings-button" id="settingsButton" type="button" aria-haspopup="dialog" aria-controls="settingsDialog" aria-label="打开显示设置" title="打开显示设置" data-i18n-aria-label="action.settings" data-i18n-title="action.settings"><span class="settings-glyph" aria-hidden="true"><i></i><i></i><i></i></span></button>
-        <button class="action-button pressable" id="filterButton" type="button" aria-haspopup="dialog" aria-controls="filterSheet"><span data-i18n="action.filter">筛选</span><b class="count-badge hidden" id="filterCount">0</b></button>
-        <button class="action-button quiet pressable" id="exportButton" type="button" aria-haspopup="dialog" aria-controls="exportDialog"><span data-i18n="action.export">导出</span></button>
-        <button class="action-button primary pressable" id="scanButton" type="button"><span class="scan-icon" aria-hidden="true">↻</span><span data-i18n="action.scan">扫描</span></button>
+        <button class="action-button pressable" id="filterButton" aria-label="筛选" data-i18n-aria-label="action.filter" type="button" aria-haspopup="dialog" aria-controls="filterSheet"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18L14 12v6l-4 2v-8z"/></svg><span data-i18n="action.filter">筛选</span><b class="count-badge hidden" id="filterCount">0</b></button>
+        <button class="action-button quiet pressable" id="exportButton" aria-label="导出" data-i18n-aria-label="action.export" type="button" aria-haspopup="dialog" aria-controls="exportDialog"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg><span data-i18n="action.export">导出</span></button>
+        <button class="action-button primary pressable" id="scanButton" type="button" data-i18n-aria-label="action.scan" aria-label="扫描"><svg class="line-icon scan-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6 M20 4v6h-6"/></svg><span data-i18n="action.scan">扫描</span></button>
       </div>
     </div>
   </header>
 
   <main class="shell" id="mainContent" tabindex="-1">
+    <section class="connection-banner" id="connectionBanner" role="status" hidden>
+      <span class="status-dot warn" aria-hidden="true"></span>
+      <div><strong data-i18n="status.offline">本地服务未连接</strong><p id="lastConnected"></p></div>
+      <button class="action-button pressable" id="retryConnection" type="button" data-i18n="status.retry">重新连接</button>
+    </section>
     <section class="update-banner hidden" id="updateBanner" aria-live="polite">
       <span id="updateBannerText"></span>
       <div><button class="text-button pressable" id="reviewUpdate" type="button" aria-haspopup="dialog" aria-controls="updateDialog" data-i18n="update.review">查看更新</button><button class="text-button pressable" id="dismissUpdate" type="button" data-i18n="update.later">稍后</button></div>
     </section>
     <section class="demo-banner hidden" id="demoBanner" aria-labelledby="demoTitle">
       <span class="demo-beacon" aria-hidden="true"></span>
-      <div><p class="eyebrow" data-i18n="demo.kicker">INTERACTIVE DEMO / SYNTHETIC DATA</p><strong id="demoTitle" data-i18n="demo.title">这是交互演示，不是你的本机数据</strong><p data-i18n="demo.body">仅使用会话内合成数据；不读取文件、不设 Cookie、无埋点或外部请求，刷新即复位。</p></div>
+      <div><p class="eyebrow" data-i18n="demo.kicker">INTERACTIVE DEMO / SYNTHETIC DATA</p><strong id="demoTitle" data-i18n="demo.title">这是交互演示，不是你的本机数据</strong><p data-i18n="demo.body">历史图表模拟用量，任务分析与导出使用示例会话。演示不读取文件，不设 Cookie，无埋点或外部请求。刷新即可重置。</p></div>
     </section>
     <section class="coverage-banner hidden" id="coverageBanner" aria-live="polite">
       <span class="coverage-icon" aria-hidden="true">!</span>
@@ -96,9 +103,10 @@
 
       <section class="hero-metrics surface" aria-label="当前范围核心指标" data-i18n-aria-label="overview.metricsAria">
         <article class="hero-metric token-metric">
-          <span class="metric-label" data-i18n="overview.total">总 Token</span>
+          <div class="metric-label-row"><span class="metric-label" data-i18n="overview.total">总 Token</span><button type="button" class="drill-action text-button pressable" id="viewRangeDetails"><span data-i18n="drill.range">查看范围明细</span><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
           <strong class="hero-value loading" id="overviewTotal">—</strong>
           <p class="exact-total" id="overviewExactTotal" hidden></p>
+          <div class="mode-bar" id="overviewModeBar" aria-hidden="true"><i></i><i></i><i></i></div>
           <div class="mode-token-breakdown" id="overviewTokenModes"></div>
           <div class="mode-coverage" id="modeCoverage" hidden>
             <span id="modeCoverageLabel"></span>
@@ -112,6 +120,11 @@
           <strong class="hero-value cost loading" id="overviewCost">—</strong>
           <div class="coverage-line"><span class="coverage-track" aria-hidden="true"><i id="overviewCoverageBar"></i></span><span id="overviewCoverage" data-i18n="overview.estimating">正在估算…</span></div>
           <div class="mode-cost-breakdown" id="overviewCostModes"></div>
+          <div class="cost-equation" id="costEquation" hidden>
+            <span><small data-i18n="cost.base">标准估值</small><b id="overviewBase"></b></span>
+            <i aria-hidden="true">+</i>
+            <span><small data-i18n="cost.premium">加速附加</small><b id="overviewPremium"></b></span>
+          </div>
           <p class="metric-note" id="overviewCostNote"></p>
         </article>
       </section>
@@ -173,6 +186,7 @@
               </div>
             </div>
           </div>
+          <button type="button" class="drill-action text-button pressable" id="viewHourDetails"><span data-i18n="drill.hour">查看该小时明细</span><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
         </div>
 
         <div class="trend-pane" id="trendDailyPane" role="tabpanel" aria-labelledby="trendDailyTab">
@@ -192,6 +206,7 @@
             <div><span data-i18n="mode.fast">Fast + Ultrafast</span><strong id="pulseIO">—</strong></div>
             <div><span data-i18n="pulse.cost">等价成本</span><strong class="copper" id="pulseCost">—</strong></div>
           </div>
+          <button type="button" class="drill-action text-button pressable" id="viewPulseDetails"><span data-i18n="drill.daily">查看当日明细</span><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
         </div>
       </section>
 
@@ -249,13 +264,14 @@
           </div>
           <div class="day-models-head"><h3 data-i18n="daily.modelComposition">模型构成</h3><span id="dayModelCount"></span></div>
           <div class="mini-model-list" id="dayModels"><div class="empty-state" data-i18n="daily.selectHint">选择日期后显示</div></div>
+          <button type="button" class="drill-action text-button pressable" id="viewDayDetails"><span data-i18n="drill.daily">查看当日明细</span><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
         </aside>
       </div>
     </section>
 
     <section class="view-panel" id="view-details" role="tabpanel" aria-labelledby="tab-details" data-view-panel="details" hidden>
       <div class="view-heading details-heading">
-        <div><h1 data-i18n="details.title">明细与归属</h1></div>
+        <div><h1 data-i18n="details.title">明细与归属</h1><p class="view-subtitle" id="detailScope"></p></div>
         <div class="details-range-tools">
           <div class="segmented range-control" role="group" aria-label="明细时间范围" data-i18n-aria-label="details.rangeAria">
             <button class="pressable" type="button" data-detail-range="today" aria-pressed="false" data-i18n="range.today">今日</button>
@@ -271,13 +287,21 @@
         </div>
       </div>
 
-      <div class="dimension-tabs" role="tablist" aria-label="归属维度" data-i18n-aria-label="details.dimensionAria">
-        <button class="pressable selected" type="button" role="tab" aria-selected="true" aria-controls="detailBreakdown" tabindex="0" data-dimension="model" data-i18n="dimension.model">模型</button>
-        <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="source" data-i18n="dimension.source">来源</button>
-        <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="agent_type">Agent</button>
-        <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="project" data-i18n="dimension.project">项目</button>
-        <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="thread">Thread</button>
+      <div class="details-tools">
+        <div class="dimension-tabs" role="tablist" aria-label="归属维度" data-i18n-aria-label="details.dimensionAria">
+          <button class="pressable selected" type="button" role="tab" aria-selected="true" aria-controls="detailBreakdown" tabindex="0" data-dimension="model" data-i18n="dimension.model">模型</button>
+          <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="source" data-i18n="dimension.source">来源</button>
+          <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="agent_type">Agent</button>
+          <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="project" data-i18n="dimension.project">项目</button>
+          <button class="pressable" type="button" role="tab" aria-selected="false" aria-controls="detailBreakdown" tabindex="-1" data-dimension="thread">Thread</button>
+        </div>
+        <div class="session-search" role="search">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"></circle><path d="m12.5 12.5 4 4"></path></svg>
+          <input id="sessionSearch" aria-describedby="searchScope" type="search" autocomplete="off" aria-label="搜索 Session" placeholder="搜索 Thread、Session ID、项目或模型" data-i18n-aria-label="details.searchAria" data-i18n-placeholder="details.searchPlaceholder">
+          <button class="session-search-clear pressable hidden" id="sessionSearchClear" type="button" aria-label="清空搜索" data-i18n-aria-label="details.clearSearch">×</button>
+        </div>
       </div>
+      <p id="searchScope" class="scope-note" data-i18n="details.searchScope">搜索同时作用于分组、会话与明细导出。</p>
 
       <section class="surface detail-breakdown" id="breakdownPanel" aria-labelledby="breakdownTitle">
         <div class="section-head compact"><h2 id="breakdownTitle" data-i18n="details.breakdownTitle">按模型</h2><span class="section-meta" id="breakdownMeta">—</span></div>
@@ -287,18 +311,16 @@
       <section class="surface sessions-panel" id="sessionsPanel" aria-labelledby="sessionsTitle">
         <div class="section-head sessions-toolbar">
           <h2 id="sessionsTitle" data-i18n="details.sessionsTitle">Session 明细</h2>
-          <div class="session-view-switch" role="group" aria-label="Session view"><button type="button" class="pressable selected" data-session-view="list" aria-pressed="true" data-i18n="tree.list">列表</button><button type="button" class="pressable" data-session-view="tree" aria-pressed="false" data-i18n="tree.view">任务树</button></div>
-          <div class="session-search" role="search">
-            <svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"></circle><path d="m12.5 12.5 4 4"></path></svg>
-            <input id="sessionSearch" type="search" autocomplete="off" aria-label="搜索 Session" placeholder="搜索 Thread、Session ID、项目或模型" data-i18n-aria-label="details.searchAria" data-i18n-placeholder="details.searchPlaceholder">
-            <button class="session-search-clear pressable hidden" id="sessionSearchClear" type="button" aria-label="清空搜索" data-i18n-aria-label="details.clearSearch">×</button>
-          </div>
+          <div class="session-view-switch" role="group" aria-label="会话视图" data-i18n-aria-label="details.sessionView"><button type="button" class="pressable selected" data-session-view="list" aria-pressed="true" data-i18n="tree.list">列表</button><button type="button" class="pressable" data-session-view="tree" aria-pressed="false" data-i18n="tree.view">任务树</button></div>
+
         </div>
+        <div class="tree-pagination" id="treePagination" hidden><button type="button" class="pressable" id="treePrevious" data-i18n="tree.previous">上一页</button><span id="treeCount" role="status"></span><button type="button" class="pressable" id="treeNext" data-i18n="tree.next">下一页</button><small id="treeScope" data-i18n="tree.scope">合计包含当前筛选范围内的子任务</small></div>
         <div class="session-head" aria-hidden="true"><span>Thread</span><span data-i18n="details.headerProject">项目</span><span data-i18n="details.headerModelSource">模型 / 来源</span><span>Agent</span><span data-i18n="mode.totalTokens">总 Token</span><span data-i18n="details.headerCost">等价 API 价格</span><span data-i18n="details.headerLastActive">最后活动</span><span></span></div>
-        <div class="tree-pagination" id="treePagination" hidden><button type="button" class="pressable" id="treePrevious" data-i18n="tree.previous">上一页</button><span id="treeCount"></span><button type="button" class="pressable" id="treeNext" data-i18n="tree.next">下一页</button><small data-i18n="tree.scope">合计包含当前筛选范围内的子任务</small></div>
         <div class="session-list" id="sessionRows"><div class="empty-state" data-i18n="details.sessionsLoading">正在加载本机 Session…</div></div>
       </section>
     </section>
+
+    <section class="view-panel" id="view-analytics" role="tabpanel" aria-labelledby="tab-analytics" data-view-panel="analytics" hidden></section>
 
     <footer><span data-i18n="footer.summary">本机 Session JSONL · API 等价成本并非账单 · 仅监听 127.0.0.1</span><div class="footer-updates"><span id="measurementTimezone"></span>
         <span id="versionLabel"></span><button class="text-button pressable" id="updateButton" type="button" aria-haspopup="dialog" aria-controls="updateDialog" data-i18n="update.title">软件更新</button></div></footer>
@@ -406,7 +428,12 @@
       <div class="pricing-meta" id="pricingMeta" data-i18n="pricing.loading">正在读取本机定价…</div>
       <div class="override-toolbar"><label for="newOverrideModel" data-i18n="pricing.addOverride">新增模型覆写</label><div><input id="newOverrideModel" autocomplete="off" placeholder="例如 internal-model" data-i18n-placeholder="pricing.placeholder"><button class="action-button quiet pressable" id="addOverride" type="button" data-i18n="action.add">添加</button></div></div>
       <div class="override-list" id="pricingOverrideList"></div>
-      <details class="catalog-disclosure"><summary data-i18n="pricing.catalog">查看内置 Standard 价格</summary><div class="catalog-table" id="pricingCatalog"></div></details>
+      <details class="catalog-disclosure">
+        <summary data-i18n="pricing.catalog">模型价格与加速倍率</summary>
+        <input type="search" id="catalogSearch" autocomplete="off" data-i18n-placeholder="pricing.lookup" data-i18n-aria-label="pricing.lookup">
+        <p class="override-hint" data-i18n="pricing.units"></p>
+        <div class="catalog-table" id="pricingCatalog"></div>
+      </details>
       <div class="dialog-actions"><button class="action-button quiet pressable" type="button" data-close data-i18n="action.cancel">取消</button><button class="action-button primary pressable" id="savePricing" type="button" data-i18n="pricing.save">保存并重新估算</button></div>
     </div>
   </dialog>
@@ -414,6 +441,11 @@
   <dialog class="modal-dialog" id="exportDialog" aria-labelledby="exportTitle">
     <div class="dialog-frame">
       <div class="dialog-head"><h2 id="exportTitle" data-i18n="export.title">导出当前筛选</h2><button class="dialog-close pressable" type="button" data-close aria-label="关闭导出" data-i18n-aria-label="action.closeExport">×</button></div>
+      <div class="export-scope">
+        <label id="exportDayChoice" hidden><input type="checkbox" id="exportDay"><span data-i18n="export.selectedDay">仅导出选中日期</span></label>
+        <strong id="exportRange"></strong>
+        <p id="exportContext"></p>
+      </div>
       <p class="dialog-intro" data-i18n="export.intro">逐事件导出包含本机项目路径与 Thread 标题，不包含任何对话内容。费用估算不会写入导出文件。</p>
       <div class="dialog-actions"><a class="action-button quiet pressable" id="exportJson" download data-i18n="export.json">下载 JSON</a><a class="action-button primary pressable" id="exportCsv" download data-i18n="export.csv">下载 CSV</a></div>
     </div>
@@ -437,6 +469,7 @@
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
   <script src="/i18n.js"></script>
+  <script src="/analytics.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
 </body>

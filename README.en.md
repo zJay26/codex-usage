@@ -26,7 +26,9 @@ Overview → minute-precision time range → hourly drill-down → calendar → 
 
 [Try the interactive demo](https://zjay26.github.io/codex-usage/?lang=en) · [High-resolution video](docs/media/codex-usage-demo-en.mp4) · [Promo film](docs/media/codex-usage-promo-en.mp4) ([vertical](docs/media/codex-usage-promo-en-vertical.mp4))
 
-> Recorded directly from the current Dashboard with healthy, fully priced synthetic data. The online demo does not read your files, set cookies, run analytics, or make external requests.
+> Videos cover the basics. The interactive demo uses simulated history and sample sessions for analysis and exports. It never reads local files, sets cookies or sends telemetry.
+
+**New in v3.0 — Analysis.** Follow a task's estimated cost through its subtasks, turns and events. Compare models and speed modes, then trace a usage spike to the tasks with the largest increases. [Guide and benchmarks](docs/analysis-v3.md) · [Pricing assumptions](docs/pricing.md)
 
 ## Quick start
 
@@ -108,7 +110,7 @@ One binary runs on Windows, Linux / WSL, or macOS, with no database service or c
 | Service modes | Filter regular, Fast and Ultrafast separately to compare raw tokens and weighted cost |
 | Daily and hourly drill-down | Trends, calendars, zero-usage days, hourly distribution, and model composition in one accounting timezone, including repeated DST hours |
 | Multiple attribution views | Explore models, sources, projects, Threads, Sessions, and main tasks, Subagents, Guardians, or Memory |
-| Main tasks and subtasks | Collapse explicit parent/child links; compare own and subtree usage while costs remain own-only |
+| Main tasks and subtasks | Expand explicit parent/child links and compare own and inclusive token counts and estimated costs |
 | Search, filter, and export | Search task titles, Session IDs, projects, models, or sources; combine date, mode, and Agent filters, then export the current scope as JSON / CSV |
 | Configurable model pricing | Published rates for GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra and earlier models, with local aliases, custom rates and explicit unpriced usage |
 | Comfortable interface | English / Chinese, light / dark themes, font and density settings, reduced motion, and mobile layouts; tokens and costs follow the same filters |
@@ -196,11 +198,11 @@ Upgrades use retained logs to fill in service modes, correct request models and 
 
 The service scans once on startup, then checks only the paths and sizes of plain and compressed logs every 30 seconds. It runs an incremental scan after a change and a fallback scan every 10 minutes. Dashboard reads use a separate read-only SQLite pool, so ingestion no longer queues every page query behind one connection. There is no central server or cross-machine sync.
 
-The Dashboard has three first-level views: Overview, Daily, and Details. Overview defaults to the last seven accounting calendar days. Daily fills zero-usage dates and supports calendar and hourly drill-down. Details includes model, source, agent, project, and thread dimensions, plus a Session list/task-tree switch.
+The four Dashboard views are Overview, Daily, Details and Analysis. Analysis shows cost attribution, usage anomalies and group comparisons. Overview defaults to the last seven accounting calendar days. Daily fills zero-usage dates and supports calendar and hourly drill-down. Details includes model, source, agent, project, and thread dimensions, plus a Session list/task-tree switch.
 
 Select **Custom** in Overview, enter start and end times to the minute, and click **Query usage** to see total tokens, the exact total, and API-equivalent cost for that interval. **Now** fills the end time with the current minute; click Query usage to apply it. Inputs use the ledger's accounting timezone. The start is inclusive and the end is exclusive; editing inputs preserves the last queried results until you query again. Repeated DST minutes use their first occurrence, and nonexistent minutes return an error. The API accepts `since` / `until` as `YYYY-MM-DDTHH:mm` in the accounting timezone or RFC3339 with an explicit offset. The cost endpoint supports `fill_days=0` to skip filling zero-usage dates for unrestricted ranges.
 
-The task tree uses only explicit parent metadata from JSONL or the Codex state database; fork lineage is shown separately. Pagination selects roots with their descendants. Ancestors outside the filter provide structure without adding usage. Each row's tokens and cost belong to that task; the token subtotal includes its entire subtree under the current filter. Adding every row's subtree subtotal would double-count descendants. Missing parents and cycles appear as detached roots with diagnostic labels.
+The task tree uses only explicit parent metadata from JSONL or the Codex state database; fork lineage is shown separately. Pagination selects roots with their descendants. Ancestors outside the filter provide structure without adding usage. Each row separates that task's own tokens and cost from the inclusive totals for its filtered subtree. Adding every row's subtree subtotal would double-count descendants. Missing parents and cycles appear as detached roots with diagnostic labels.
 
 Persistent data revisions and SQLite read snapshots keep Session rows and costs on the same data version; external pricing changes also invalidate caches. Search selects matching Sessions, then applies date, model, mode, and other filters consistently to tokens, costs, and exports. Session queries select a page and aggregate its events before joining metadata. See [query consistency and performance](docs/accounting-v2.6.md#query-consistency-and-performance) for measurement methods and local latency comparisons.
 
@@ -212,25 +214,30 @@ The Dashboard filters regular, Fast and Ultrafast separately. Token counts come 
 
 The estimator streams the normalized events that already passed source de-duplication and attribution filtering. It runs at query time, writes no cost data to SQLite, and leaves existing token totals unchanged. Arithmetic uses fixed-point nano-USD. Cached Input and Cache Write are removed from regular Input, and Reasoning is already included in Output, so neither is charged twice.
 
-The bundled Standard short-context text price catalog was updated on **2026-12-18**. All values are USD per million tokens.
+<!-- pricing:start -->
+
+Standard short-context text prices as of **2026-12-29**, in USD per million tokens. [Catalog and assumptions](docs/pricing.md)
 
 | Model | Input | Cached | Cache Write | Output |
 |---|---:|---:|---:|---:|
 | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
-| [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
 | [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
+| [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) | 1.00 | 0.05 | 1.25 | 5.00 |
+| [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
 | [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) | 2.00 | 0.20 | 2.50 | 10.00 |
 | [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | 0.10 | 0.01 | 0.125 | 0.50 |
 | [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | 5.00 | 0.50 | 6.25 | 30.00 |
 | [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra) | 2.00 | 0.20 | 2.50 | 12.00 |
 | [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | 0.20 | 0.02 | 0.25 | 1.20 |
 | [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5) | 5.00 | 0.50 | not published | 30.00 |
-| [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) | 2.50 | 0.25 | not published | 15.00 |
 | [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) | 0.75 | 0.075 | not published | 4.50 |
+| [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) | 2.50 | 0.25 | not published | 15.00 |
 | [GPT-5.3-Codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex) | 1.75 | 0.175 | not published | 14.00 |
 | [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | 1.75 | 0.175 | not published | 14.00 |
+
+<!-- pricing:end -->
 
 GPT-6.3 Astra and both GPT-6.2 models use the 30-minute cache-write rate. The available counters do not establish the context bracket or cache retention of every request. Estimates use the base rates above and show pricing coverage and reasons for unpriced usage.
 

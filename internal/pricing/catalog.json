@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-12-29",
+  "fast_rules_as_of": "2026-12-29",
+  "fast_rules_source": "https://learn.chatgpt.com/docs/pricing",
+  "catalog": [
+    {
+      "model": "codex-auto-review",
+      "display_name": "Codex Auto-review",
+      "effective_from": "2026-10-07",
+      "input_usd_per_million": "0.00",
+      "cached_input_usd_per_million": "0.00",
+      "cache_write_input_usd_per_million": "0.00",
+      "output_usd_per_million": "0.00",
+      "source": ""
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "display_name": "GPT-6.3 Astra",
+      "effective_from": "2026-12-18",
+      "snapshot_patterns": [
+        "gpt-6.3-astra-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "8.00",
+      "cached_input_usd_per_million": "0.40",
+      "cache_write_input_usd_per_million": "10.00",
+      "output_usd_per_million": "40.00",
+      "fast_multiplier": 2,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "16.00",
+        "cached_input_usd_per_million": "0.80",
+        "cache_write_input_usd_per_million": "20.00",
+        "output_usd_per_million": "60.00"
+      }
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "display_name": "GPT-6.2 Astra",
+      "effective_from": "2026-11-19",
+      "snapshot_patterns": [
+        "gpt-6.2-astra-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "8.00",
+      "cached_input_usd_per_million": "0.40",
+      "cache_write_input_usd_per_million": "10.00",
+      "output_usd_per_million": "40.00",
+      "fast_multiplier": 2,
+      "ultrafast_multiplier": 6,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "16.00",
+        "cached_input_usd_per_million": "0.80",
+        "cache_write_input_usd_per_million": "20.00",
+        "output_usd_per_million": "60.00"
+      }
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "effective_from": "2026-11-19",
+      "snapshot_patterns": [
+        "gpt-6.2-sol-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "2.00",
+      "cached_input_usd_per_million": "0.10",
+      "cache_write_input_usd_per_million": "2.50",
+      "output_usd_per_million": "10.00",
+      "fast_multiplier": 2,
+      "ultrafast_multiplier": 6,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "4.00",
+        "cached_input_usd_per_million": "0.20",
+        "cache_write_input_usd_per_million": "5.00",
+        "output_usd_per_million": "15.00"
+      }
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "display_name": "GPT-6.1 Sol",
+      "effective_from": "2026-10-07",
+      "snapshot_patterns": [
+        "gpt-6.1-sol-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "2.00",
+      "cached_input_usd_per_million": "0.10",
+      "cache_write_input_usd_per_million": "2.50",
+      "output_usd_per_million": "10.00",
+      "fast_multiplier": 2.5,
+      "ultrafast_multiplier": 8,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "4.00",
+        "cached_input_usd_per_million": "0.20",
+        "cache_write_input_usd_per_million": "5.00",
+        "output_usd_per_million": "15.00"
+      }
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "display_name": "GPT-6.1 Terra",
+      "effective_from": "2026-12-29",
+      "snapshot_patterns": [
+        "gpt-6.1-terra-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "1.00",
+      "cached_input_usd_per_million": "0.05",
+      "cache_write_input_usd_per_million": "1.25",
+      "output_usd_per_million": "5.00",
+      "fast_multiplier": 2.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "2.00",
+        "cached_input_usd_per_million": "0.10",
+        "cache_write_input_usd_per_million": "2.50",
+        "output_usd_per_million": "7.50"
+      }
+    },
+    {
+      "model": "gpt-6-astra",
+      "display_name": "GPT-6 Astra",
+      "effective_from": "2026-09-05",
+      "snapshot_patterns": [
+        "gpt-6-astra-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "10.00",
+      "cached_input_usd_per_million": "1.00",
+      "cache_write_input_usd_per_million": "12.50",
+      "output_usd_per_million": "50.00",
+      "fast_multiplier": 2.5,
+      "ultrafast_multiplier": 8,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "20.00",
+        "cached_input_usd_per_million": "2.00",
+        "cache_write_input_usd_per_million": "25.00",
+        "output_usd_per_million": "75.00"
+      }
+    },
+    {
+      "model": "gpt-6-sol",
+      "display_name": "GPT-6 Sol",
+      "effective_from": "2026-09-23",
+      "snapshot_patterns": [
+        "gpt-6-sol-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "2.00",
+      "cached_input_usd_per_million": "0.20",
+      "cache_write_input_usd_per_million": "2.50",
+      "output_usd_per_million": "10.00",
+      "fast_multiplier": 2.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6-sol",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "4.00",
+        "cached_input_usd_per_million": "0.40",
+        "cache_write_input_usd_per_million": "5.00",
+        "output_usd_per_million": "15.00"
+      }
+    },
+    {
+      "model": "gpt-6-luna",
+      "display_name": "GPT-6 Luna",
+      "effective_from": "2026-09-23",
+      "snapshot_patterns": [
+        "gpt-6-luna-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "0.10",
+      "cached_input_usd_per_million": "0.01",
+      "cache_write_input_usd_per_million": "0.125",
+      "output_usd_per_million": "0.50",
+      "fast_multiplier": 2.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "long_context": {
+        "above_input_tokens": 272000,
+        "input_usd_per_million": "0.20",
+        "cached_input_usd_per_million": "0.02",
+        "cache_write_input_usd_per_million": "0.25",
+        "output_usd_per_million": "0.75"
+      }
+    },
+    {
+      "model": "gpt-5.6-sol",
+      "display_name": "GPT-5.6 Sol",
+      "effective_from": "2026-07-31",
+      "aliases": [
+        "gpt-5.6"
+      ],
+      "snapshot_patterns": [
+        "gpt-5.6-sol-YYYY-MM-DD",
+        "gpt-5.6-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "5.00",
+      "cached_input_usd_per_million": "0.50",
+      "cache_write_input_usd_per_million": "6.25",
+      "output_usd_per_million": "30.00",
+      "fast_multiplier": 2.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.6-sol"
+    },
+    {
+      "model": "gpt-5.6-terra",
+      "display_name": "GPT-5.6 Terra",
+      "effective_from": "2026-07-31",
+      "snapshot_patterns": [
+        "gpt-5.6-terra-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "2.00",
+      "cached_input_usd_per_million": "0.20",
+      "cache_write_input_usd_per_million": "2.50",
+      "output_usd_per_million": "12.00",
+      "fast_multiplier": 2.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.6-terra"
+    },
+    {
+      "model": "gpt-5.6-luna",
+      "display_name": "GPT-5.6 Luna",
+      "effective_from": "2026-07-31",
+      "snapshot_patterns": [
+        "gpt-5.6-luna-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "0.20",
+      "cached_input_usd_per_million": "0.02",
+      "cache_write_input_usd_per_million": "0.25",
+      "output_usd_per_million": "1.20",
+      "fast_multiplier": 2.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.6-luna"
+    },
+    {
+      "model": "gpt-5.5",
+      "display_name": "GPT-5.5",
+      "effective_from": "2026-07-31",
+      "snapshot_patterns": [
+        "gpt-5.5-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "5.00",
+      "cached_input_usd_per_million": "0.50",
+      "output_usd_per_million": "30.00",
+      "fast_multiplier": 2.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.5"
+    },
+    {
+      "model": "gpt-5.4-mini",
+      "display_name": "GPT-5.4 mini",
+      "effective_from": "2026-07-31",
+      "snapshot_patterns": [
+        "gpt-5.4-mini-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "0.75",
+      "cached_input_usd_per_million": "0.075",
+      "output_usd_per_million": "4.50",
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.4-mini"
+    },
+    {
+      "model": "gpt-5.4",
+      "display_name": "GPT-5.4",
+      "effective_from": "2026-07-31",
+      "snapshot_patterns": [
+        "gpt-5.4-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "2.50",
+      "cached_input_usd_per_million": "0.25",
+      "output_usd_per_million": "15.00",
+      "fast_multiplier": 2,
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.4"
+    },
+    {
+      "model": "gpt-5.3-codex",
+      "display_name": "GPT-5.3-Codex",
+      "effective_from": "2026-07-31",
+      "snapshot_patterns": [
+        "gpt-5.3-codex-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "1.75",
+      "cached_input_usd_per_million": "0.175",
+      "output_usd_per_million": "14.00",
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.3-codex"
+    },
+    {
+      "model": "gpt-5.2-codex",
+      "display_name": "GPT-5.2-Codex",
+      "effective_from": "2026-07-31",
+      "snapshot_patterns": [
+        "gpt-5.2-codex-YYYY-MM-DD"
+      ],
+      "input_usd_per_million": "1.75",
+      "cached_input_usd_per_million": "0.175",
+      "output_usd_per_million": "14.00",
+      "source": "https://developers.openai.com/api/docs/models/gpt-5.2-codex"
+    }
+  ]
+}

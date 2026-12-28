@@ -44,20 +44,20 @@ func (s *Store) PendingFileWarnings(ctx context.Context, home string) ([]string,
 }
 
 type replayEvent struct {
-	id, turn, mode, source string
-	at                     int64
-	usage                  model.TokenUsage
+	id, turn, mode, source, modelID string
+	at                              int64
+	usage                           model.TokenUsage
 }
 
 // MatchesHistory 要求曾由这个文件及其另一种存储格式入账的每一条记录都能复现。
 // 仅允许在已核实的前缀后追加带独立身份的新请求。时间、归属和每一项用量均须一致。
 func (s *Store) MatchesHistory(ctx context.Context, replay *Store, session string, paths [4]string) (bool, error) {
 	const columns = `SELECT id,turn_id,usage_at,input_tokens,cached_input_tokens,cache_write_input_tokens,
-		output_tokens,reasoning_output_tokens,total_tokens,service_mode,mode_source
+		output_tokens,reasoning_output_tokens,total_tokens,service_mode,mode_source,model
 		FROM usage_events WHERE provenance='session_jsonl' `
 	read := func(rows *sql.Rows) (replayEvent, error) {
 		var e replayEvent
-		err := rows.Scan(&e.id, &e.turn, &e.at, &e.usage.Input, &e.usage.CachedInput, &e.usage.CacheWriteInput, &e.usage.Output, &e.usage.ReasoningOutput, &e.usage.Total, &e.mode, &e.source)
+		err := rows.Scan(&e.id, &e.turn, &e.at, &e.usage.Input, &e.usage.CachedInput, &e.usage.CacheWriteInput, &e.usage.Output, &e.usage.ReasoningOutput, &e.usage.Total, &e.mode, &e.source, &e.modelID)
 		return e, err
 	}
 	old, err := s.reader().QueryContext(ctx, columns+`AND session_id=? AND origin_path IN (?,?,?,?) ORDER BY rowid`,
@@ -85,6 +85,9 @@ func (s *Store) MatchesHistory(ctx context.Context, replay *Store, session strin
 			return false, err
 		}
 		if previous.id != candidate.id || previous.turn != candidate.turn || previous.at != candidate.at || previous.usage != candidate.usage {
+			return false, nil
+		}
+		if previous.modelID != "" && candidate.modelID != "" && previous.modelID != candidate.modelID {
 			return false, nil
 		}
 		if strings.HasPrefix(previous.source, "jsonl_") && previous.mode != candidate.mode {

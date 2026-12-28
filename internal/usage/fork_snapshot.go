@@ -34,13 +34,31 @@ func (s *Scanner) checkForkSnapshot(ctx context.Context, path string, cursor *st
 		firstNonEmpty(child.ID, child.SessionID) != cursor.SessionID || child.ForkedFromID != cursor.ForkedFromID {
 		return false, nil
 	}
+	cursor.Accounting.PendingFork = &store.PendingForkSnapshot{
+		ThreadID: base.ThreadID, EndOffset: base.EndOffset, EndOrdinal: base.EndOrdinal,
+		TurnID: turn, Current: current, Last: last,
+	}
+	return s.retryForkSnapshot(ctx, path, cursor)
+}
+
+// A child can be indexed before any of the files proving its inherited
+// boundary are available. Never re-interpret a later child event as the first.
+func (s *Scanner) retryForkSnapshot(ctx context.Context, path string, cursor *store.FileCursor) (bool, error) {
+	pending := cursor.Accounting.PendingFork
+	if pending == nil {
+		return false, nil
+	}
+	base := historyBoundary{ThreadID: pending.ThreadID, EndOrdinal: pending.EndOrdinal, EndOffset: pending.EndOffset}
 	parent := s.referencedRollout(base.ThreadID)
-	if parent == "" || parent == path || !s.parentSnapshotMatches(ctx, parent, cursor.ForkedFromID, *base, info) {
+	if parent == "" || parent == path || !s.parentSnapshotMatches(ctx, parent, cursor.ForkedFromID, base, *pending) {
 		return false, ctx.Err()
 	}
-	// 历史升级保留原行用于审计，只把有充分证据的重复快照移出计费集合。
-	id := scopedEventID(cursor.SessionID, &store.FileCursor{TurnID: turn}, current)
-	return true, s.Store.MarkForkReplay(ctx, id, cursor.CodexHome, cursor.SessionID, turn, current)
+	id := scopedEventID(cursor.SessionID, &store.FileCursor{TurnID: pending.TurnID}, pending.Current)
+	if err := s.Store.MarkForkReplay(ctx, id, cursor.CodexHome, cursor.SessionID, pending.TurnID, pending.Current); err != nil {
+		return false, err
+	}
+	cursor.Accounting.PendingFork = nil
+	return true, nil
 }
 
 func (s *Scanner) referencedRollout(id string) string {
@@ -77,7 +95,7 @@ func (s *Scanner) inheritsBoundary(ctx context.Context, parent, owner string, ba
 	return owner != "" && parent == owner
 }
 
-func (s *Scanner) parentSnapshotMatches(ctx context.Context, path, parent string, base historyBoundary, want tokenInfo) bool {
+func (s *Scanner) parentSnapshotMatches(ctx context.Context, path, parent string, base historyBoundary, want store.PendingForkSnapshot) bool {
 	f, err := openRollout(ctx, path, math.MaxInt64, 0)
 	if err != nil {
 		return false
@@ -124,5 +142,5 @@ func (s *Scanner) parentSnapshotMatches(ctx context.Context, path, parent string
 			}
 		}
 	}
-	return offset == base.EndOffset && ordinal == base.EndOrdinal && snapshot.Total.usage() == want.Total.usage() && snapshot.Last.usage() == want.Last.usage()
+	return offset == base.EndOffset && ordinal == base.EndOrdinal && snapshot.Total.usage() == want.Current && snapshot.Last.usage() == want.Last
 }

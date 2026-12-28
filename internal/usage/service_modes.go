@@ -79,6 +79,9 @@ func (s *Scanner) backfillJSONLModes(ctx context.Context, home, path string, cur
 	var turn, detailedTurn string
 	// 老版可能在新轮次的上下文到达前沿用了上一轮模型。只修正自己未声明模型的请求。
 	pendingModels := make(map[string][]string)
+	// Only the first occurrence in the original physical file can establish
+	// the speed at the request's actual position.
+	seen := make(map[string]bool)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -107,7 +110,7 @@ func (s *Scanner) backfillJSONLModes(ctx context.Context, home, path string, cur
 				}
 				if p.Model != "" {
 					for _, id := range pendingModels[p.TurnID] {
-						if err := s.Store.BackfillEvent(ctx, id, home, cursor.SessionID, p.TurnID, p.Model, model.ServiceMode{}); err != nil {
+						if err := s.Store.BackfillEvent(ctx, id, path, home, cursor.SessionID, p.TurnID, p.Model, model.ServiceMode{}); err != nil {
 							return err
 						}
 					}
@@ -136,7 +139,11 @@ func (s *Scanner) backfillJSONLModes(ctx context.Context, home, path string, cur
 					continue
 				}
 				id := scopedEventID(cursor.SessionID, &store.FileCursor{TurnID: turn}, info.Total.usage())
-				if err := s.Store.BackfillEvent(ctx, id, home, cursor.SessionID, turn, "", appliedMode(cursor)); err != nil {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				if err := s.Store.BackfillEvent(ctx, id, path, home, cursor.SessionID, turn, "", appliedMode(cursor)); err != nil {
 					return err
 				}
 			}
@@ -150,10 +157,14 @@ func (s *Scanner) backfillJSONLModes(ctx context.Context, home, path string, cur
 			}
 			detailedTurn = p.TurnID
 			id := responseEventID(p.ThreadID, p.ResponseID)
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
 			if p.Model == "" && p.TurnID != turn {
 				pendingModels[p.TurnID] = append(pendingModels[p.TurnID], id)
 			}
-			if err := s.Store.BackfillEvent(ctx, id, home, p.ThreadID, p.TurnID, p.Model, appliedMode(cursor)); err != nil {
+			if err := s.Store.BackfillEvent(ctx, id, path, home, p.ThreadID, p.TurnID, p.Model, appliedMode(cursor)); err != nil {
 				return err
 			}
 		}
@@ -301,6 +312,10 @@ func parseDiagnosticMode(body string) (string, model.ServiceMode, bool) {
 	if !ok {
 		return "", model.ServiceMode{}, false
 	}
+	return legacySubmissionMode(tokens)
+}
+
+func legacySubmissionMode(tokens []debugToken) (string, model.ServiceMode, bool) {
 	for i := 0; i+4 < len(tokens); i++ {
 		if tokens[i].quoted || tokens[i].text != "Submission" || tokens[i+1].text != "sub" || tokens[i+2].text != "=" || tokens[i+3].text != "Submission" || tokens[i+4].text != "{" {
 			continue
@@ -333,14 +348,25 @@ func parseDiagnosticMode(body string) (string, model.ServiceMode, bool) {
 // 新版诊断不再打印完整 Submission。只接受当前线程的结构化字段，
 // 避免从用户输入、功能开关或嵌套日志中猜测速度。
 func diagnosticMode(thread, target, body string) (string, model.ServiceMode, bool) {
-	if target == "codex_core::session::handlers" && strings.Contains(body, "sub=Submission") {
-		return parseDiagnosticMode(body)
-	}
 	prefix := "session_loop{thread_id=" + thread + "}:"
-	if thread == "" || !strings.HasPrefix(body, prefix) {
+	trimmed, matching := strings.CutPrefix(body, prefix)
+	body = strings.TrimSpace(trimmed)
+	var tokens []debugToken
+	if target == "codex_core::session::handlers" && strings.Contains(body, "Submission") {
+		var ok bool
+		tokens, ok = debugTokens(body)
+		if !ok {
+			return "", model.ServiceMode{}, false
+		}
+		// Decide from tokens, not substrings. Old writers vary whitespace
+		// around '=', and quoted input can contain a literal sub=Submission.
+		if id, mode, found := legacySubmissionMode(tokens); found {
+			return id, mode, true
+		}
+	}
+	if thread == "" || !matching {
 		return "", model.ServiceMode{}, false
 	}
-	body = strings.TrimSpace(body[len(prefix):])
 	if target == "feedback_tags" {
 		const field = " tags_json="
 		at := strings.LastIndex(body, field)
@@ -371,11 +397,7 @@ func diagnosticMode(thread, target, body string) (string, model.ServiceMode, boo
 		}
 		return turn, model.ModeFromTier(tags.Tier, "diagnostic_feedback_tags"), turn != ""
 	}
-	if target != "codex_core::session::handlers" || !strings.HasPrefix(body, "Submission ") {
-		return "", model.ServiceMode{}, false
-	}
-	tokens, ok := debugTokens(body)
-	if !ok {
+	if target != "codex_core::session::handlers" || len(tokens) == 0 || tokens[0].quoted || tokens[0].text != "Submission" {
 		return "", model.ServiceMode{}, false
 	}
 	var id, owner, operation string

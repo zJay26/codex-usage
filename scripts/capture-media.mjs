@@ -109,6 +109,7 @@ async function recordDemo(browser, locale) {
     await click(toggle, 500);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await click('[data-session-view="list"]', 200);
+    await scrollTo("#sessionSearch", 160);
     await click("#sessionSearch", 80);
     await page.locator("#sessionSearch").pressSequentially("local", { delay: 70 });
     await delay(600);
