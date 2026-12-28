@@ -26,7 +26,9 @@ Overview → minute-precision time range → hourly drill-down → calendar → 
 
 [Try the interactive demo](https://zjay26.github.io/codex-usage/?lang=en) · [High-resolution video](docs/media/codex-usage-demo-en.mp4) · [Promo film](docs/media/codex-usage-promo-en.mp4) ([vertical](docs/media/codex-usage-promo-en-vertical.mp4))
 
-> Recorded directly from the current Dashboard with healthy, fully priced synthetic data. The online demo does not read your files, set cookies, run analytics, or make external requests.
+> Videos cover the basics. The interactive demo uses simulated history and sample sessions for analysis and exports. It never reads local files, sets cookies or sends telemetry.
+
+**New in v3.0 — Analysis.** Follow a task's estimated cost through its subtasks, turns and events. Compare models and speed modes, then trace a usage spike to the tasks with the largest increases. [Guide and benchmarks](docs/analysis-v3.md) · [Pricing assumptions](docs/pricing.md)
 
 ## Quick start
 
@@ -108,7 +110,7 @@ One binary runs on Windows, Linux / WSL, or macOS, with no database service or c
 | Service modes | Filter regular, Fast and Ultrafast separately to compare raw tokens and weighted cost |
 | Daily and hourly drill-down | Trends, calendars, zero-usage days, hourly distribution, and model composition in one accounting timezone, including repeated DST hours |
 | Multiple attribution views | Explore models, sources, projects, Threads, Sessions, and main tasks, Subagents, Guardians, or Memory |
-| Main tasks and subtasks | Collapse explicit parent/child links; compare own and subtree usage while costs remain own-only |
+| Main tasks and subtasks | Expand explicit parent/child links and compare own and inclusive token counts and estimated costs |
 | Search, filter, and export | Search task titles, Session IDs, projects, models, or sources; combine date, mode, and Agent filters, then export the current scope as JSON / CSV |
 | Configurable model pricing | Published rates for GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra and earlier models, with local aliases, custom rates and explicit unpriced usage |
 | Comfortable interface | English / Chinese, light / dark themes, font and density settings, reduced motion, and mobile layouts; tokens and costs follow the same filters |
@@ -176,28 +178,31 @@ The Codex state database is used only to discover rollout paths and enrich title
 
 - The first `session_meta` fixes the owner session of a physical JSONL file; a copied parent `session_meta` cannot overwrite it.
 - Copied parent history in a fork establishes a baseline without counting as new child usage. The scanner supports parent metadata before or after the copied history, and single-metadata formats, using the evidence available in each format to identify the child's start.
+- When a fork references parent history, the first snapshot can establish a baseline if both the cumulative and previous request vectors match the parent at the referenced byte and record boundaries. On upgrade, matching duplicate rows are retained as replays and excluded from totals.
 - Session counters retain a high-water mark; turn counters persist per-turn progress and deduplicate stable snapshot identities, counting only new usage after a restart or a copied file resumed mid-turn. A pre-upgrade session in a newly restored physical file requests a rebuild when old identities cannot safely prove the replay boundary.
 - If a same-total snapshot corrects Cached Input, Cache Write, Reasoning, or another category, the original event is corrected instead of treating the snapshot as a duplicate.
 
 ### File and calendar stability
 
-Every scan unions paths from the state database with `sessions/` and `archived_sessions/`, so a missing state row cannot hide a JSONL file. Ordinary Windows paths and `\\?\` extended paths normalize to one file. Incremental scans ignore log modification times and compare the saved hash of up to the first 4 KiB. A same-size edit beyond that prefix may go undetected. Truncation, a changed prefix, a newly completed fork-replay boundary, or a parser upgrade preserves the current statistics and requests a rebuild. Derived indexes are cleared only after confirmation in the Dashboard or an explicit `codex-usage scan --rebuild`, then rebuilt from the JSONL files that still exist. Data from deleted JSONL files may no longer be recoverable at that point.
+Every scan unions paths from the state database with `sessions/` and `archived_sessions/`, so a missing state row cannot hide a JSONL file. Ordinary Windows paths and `\\?\` extended paths normalize to one file. Incremental scans ignore log modification times and compare the saved hash of up to the first 4 KiB. A same-size edit beyond that prefix may go undetected. If a file changes and its history cannot be verified, the scanner keeps its ledger entries and continues scanning other files and updating service modes. For repacked archives or a unique replacement path associated with an old warning, an in-memory replay verifies ownership, event identities, timestamps and token counts before clearing the warning.
+
+The Dashboard distinguishes skipped files from older warnings. Counts reflect repeated observations. Before approving a rebuild or running `codex-usage scan --rebuild`, back up the ledger and check that source logs are available. A scan failure rolls back the rebuild. A successful rebuild can omit history from deleted files.
 
 An IANA accounting time zone is persisted in the database and shown in the footer. All processes and remote browsers use it. When v2.6 first opens a database without a saved zone, it uses `CODEX_USAGE_TIMEZONE` (for example, `Asia/Shanghai`) or detects the host zone if unset. Later system or process time-zone changes do not override the saved value. Upgrades preserve existing calendar labels; new events use the saved accounting zone. Hours use actual UTC start instants, keeping repeated DST hours distinct and allowing 23- or 25-hour days. Unverifiable cumulative boundaries, malformed records, invalid timestamps, and pending rebuilds remain visible. Stale file-rewrite or truncation warnings are removed after a later scan proves that the path has recovered.
 
 Events, modes, counter progress and file offsets commit atomically per file. Database failures roll back and retry; incomplete JSONL tails, including prefixes before the type field, remain unconsumed.
 
-**Upgrades do not automatically recalculate old history.** See [the v2.6 accounting contract](docs/accounting-v2.6.md) for history preservation, accounting rules, and regression coverage.
+Upgrades use retained logs to fill in service modes, correct request models and identify verified fork replays while preserving the original usage data. See [the v2.6 accounting contract](docs/accounting-v2.6.md) for history preservation, accounting rules, and regression coverage.
 
 ### Local service
 
 The service scans once on startup, then checks only the paths and sizes of plain and compressed logs every 30 seconds. It runs an incremental scan after a change and a fallback scan every 10 minutes. Dashboard reads use a separate read-only SQLite pool, so ingestion no longer queues every page query behind one connection. There is no central server or cross-machine sync.
 
-The Dashboard has three first-level views: Overview, Daily, and Details. Overview defaults to the last seven accounting calendar days. Daily fills zero-usage dates and supports calendar and hourly drill-down. Details includes model, source, agent, project, and thread dimensions, plus a Session list/task-tree switch.
+The four Dashboard views are Overview, Daily, Details and Analysis. Analysis shows cost attribution, usage anomalies and group comparisons. Overview defaults to the last seven accounting calendar days. Daily fills zero-usage dates and supports calendar and hourly drill-down. Details includes model, source, agent, project, and thread dimensions, plus a Session list/task-tree switch.
 
 Select **Custom** in Overview, enter start and end times to the minute, and click **Query usage** to see total tokens, the exact total, and API-equivalent cost for that interval. **Now** fills the end time with the current minute; click Query usage to apply it. Inputs use the ledger's accounting timezone. The start is inclusive and the end is exclusive; editing inputs preserves the last queried results until you query again. Repeated DST minutes use their first occurrence, and nonexistent minutes return an error. The API accepts `since` / `until` as `YYYY-MM-DDTHH:mm` in the accounting timezone or RFC3339 with an explicit offset. The cost endpoint supports `fill_days=0` to skip filling zero-usage dates for unrestricted ranges.
 
-The task tree uses only explicit parent metadata from JSONL or the Codex state database; fork lineage is shown separately. Pagination selects roots with their descendants. Ancestors outside the filter provide structure without adding usage. Each row's tokens and cost belong to that task; the token subtotal includes its entire subtree under the current filter. Adding every row's subtree subtotal would double-count descendants. Missing parents and cycles appear as detached roots with diagnostic labels.
+The task tree uses only explicit parent metadata from JSONL or the Codex state database; fork lineage is shown separately. Pagination selects roots with their descendants. Ancestors outside the filter provide structure without adding usage. Each row separates that task's own tokens and cost from the inclusive totals for its filtered subtree. Adding every row's subtree subtotal would double-count descendants. Missing parents and cycles appear as detached roots with diagnostic labels.
 
 Persistent data revisions and SQLite read snapshots keep Session rows and costs on the same data version; external pricing changes also invalidate caches. Search selects matching Sessions, then applies date, model, mode, and other filters consistently to tokens, costs, and exports. Session queries select a page and aggregate its events before joining metadata. See [query consistency and performance](docs/accounting-v2.6.md#query-consistency-and-performance) for measurement methods and local latency comparisons.
 
@@ -205,29 +210,34 @@ Display settings in the header use a more comfortable type scale by default and 
 
 ### API-equivalent cost
 
-The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. GPT-6.3 Astra uses the 2× Fast factor and does not support Ultrafast. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification requires evidence for the same turn. Unconfirmed usage is provisionally regular. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
+The Dashboard filters regular, Fast and Ultrafast separately. Token counts come directly from the local ledger. GPT-6.3 Astra uses the 2× Fast factor and does not support Ultrafast. For GPT-6.2 Sol and Astra, estimates use the included-subscription factors of 2× for Fast and 6× for Ultrafast. Classification uses explicit turn evidence or settings applied in the same thread. The overview shows mode coverage. Unconfirmed usage counts as regular and has a separate filter. [Mode accounting and API guide (Chinese)](docs/fast-mode-accounting.md) · [OpenAI speed multipliers](https://learn.chatgpt.com/docs/pricing)
 
 The estimator streams the normalized events that already passed source de-duplication and attribution filtering. It runs at query time, writes no cost data to SQLite, and leaves existing token totals unchanged. Arithmetic uses fixed-point nano-USD. Cached Input and Cache Write are removed from regular Input, and Reasoning is already included in Output, so neither is charged twice.
 
-The bundled Standard short-context text price catalog was updated on **2026-12-18**. All values are USD per million tokens.
+<!-- pricing:start -->
+
+Standard short-context text prices as of **2026-12-29**, in USD per million tokens. [Catalog and assumptions](docs/pricing.md)
 
 | Model | Input | Cached | Cache Write | Output |
 |---|---:|---:|---:|---:|
 | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8.00 | 0.40 | 10.00 | 40.00 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
-| [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
 | [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) | 2.00 | 0.10 | 2.50 | 10.00 |
+| [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) | 1.00 | 0.05 | 1.25 | 5.00 |
+| [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10.00 | 1.00 | 12.50 | 50.00 |
 | [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) | 2.00 | 0.20 | 2.50 | 10.00 |
 | [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | 0.10 | 0.01 | 0.125 | 0.50 |
 | [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | 5.00 | 0.50 | 6.25 | 30.00 |
 | [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra) | 2.00 | 0.20 | 2.50 | 12.00 |
 | [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | 0.20 | 0.02 | 0.25 | 1.20 |
 | [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5) | 5.00 | 0.50 | not published | 30.00 |
-| [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) | 2.50 | 0.25 | not published | 15.00 |
 | [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) | 0.75 | 0.075 | not published | 4.50 |
+| [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) | 2.50 | 0.25 | not published | 15.00 |
 | [GPT-5.3-Codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex) | 1.75 | 0.175 | not published | 14.00 |
 | [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | 1.75 | 0.175 | not published | 14.00 |
+
+<!-- pricing:end -->
 
 GPT-6.3 Astra and both GPT-6.2 models use the 30-minute cache-write rate. The available counters do not establish the context bracket or cache retention of every request. Estimates use the base rates above and show pricing coverage and reasons for unpriced usage.
 

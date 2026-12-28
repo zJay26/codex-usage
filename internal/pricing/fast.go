@@ -2,14 +2,13 @@ package pricing
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/zJay26/codex-usage/internal/model"
 )
 
 const FastWeightedBasis = "codex_fast_weighted"
-const FastRulesAsOf = "2026-12-18"
-const FastRulesSource = "https://learn.chatgpt.com/docs/pricing"
 
 func ValidBasis(basis string) bool {
 	return basis == "" || basis == Basis || basis == FastWeightedBasis
@@ -32,39 +31,46 @@ func NewBuilderForBasis(overrides map[string]Override, basis string, locations .
 	return b, nil
 }
 
-// Deliberate allowlist; mini, Spark, future models and custom rates are not
-// assigned a subscription multiplier merely by sharing a name prefix.
+// Factors are stored as exact half steps in the catalog. Monetary arithmetic
+// only uses the reduced integer fraction, including for 2.5x.
 func FastMultiplier(modelID string) (int64, int64, bool) {
-	entry, ok := resolveBuiltIn(modelID)
-	if !ok {
-		return 0, 0, false
-	}
-	switch entry.Model {
-	case "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5":
-		return 5, 2, true
-	case "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.4":
-		return 2, 1, true
-	default:
-		return 0, 0, false
-	}
+	return speedMultiplier(strings.ToLower(strings.TrimSpace(modelID)), model.ModeFast)
 }
 
-func speedMultiplier(canonical, mode string) (int64, int64, bool) {
-	if mode == model.ModeFast {
-		return FastMultiplier(canonical)
-	}
-	switch canonical {
-	case "gpt-6.2-astra", "gpt-6.2-sol":
-		return 6, 1, true
-	case "gpt-6-astra", "gpt-6.1-sol":
-		return 8, 1, true
-	default:
+func speedMultiplier(name, mode string) (int64, int64, bool) {
+	item := book.lookup(name)
+	if item == nil {
 		return 0, 0, false
 	}
+	factor := item.entry.FastMultiplier
+	if mode == model.ModeUltrafast {
+		factor = item.entry.UltrafastMultiplier
+	}
+	if factor == 0 {
+		return 0, 0, false
+	}
+	twice := int64(2 * factor)
+	if twice%2 == 0 {
+		return twice / 2, 1, true
+	}
+	return twice, 2, true
+}
+
+func (rate ResolvedRate) zero() bool {
+	return rate.InputNanoPerToken == 0 && rate.CachedNanoPerToken == 0 &&
+		rate.CacheWriteNanoPerToken != nil && *rate.CacheWriteNanoPerToken == 0 && rate.OutputNanoPerToken == 0
 }
 
 func evaluateWithBasis(event model.UsageEvent, overrides map[string]Override, basis string) (evaluatedEvent, error) {
-	out, err := evaluateEvent(event, overrides)
+	rate, found, err := resolve(event.Model, overrides)
+	if err != nil {
+		return evaluatedEvent{}, err
+	}
+	return evaluateResolved(event, rate, found, basis)
+}
+
+func evaluateResolved(event model.UsageEvent, rate ResolvedRate, found bool, basis string) (evaluatedEvent, error) {
+	out, err := evaluateAtRate(event, rate, found)
 	if err != nil {
 		return out, err
 	}
@@ -78,14 +84,9 @@ func evaluateWithBasis(event model.UsageEvent, overrides map[string]Override, ba
 	if basis != FastWeightedBasis || (out.mode != model.ModeFast && out.mode != model.ModeUltrafast) || out.pricedTokens == 0 {
 		return out, nil
 	}
-	rate, found, err := Resolve(event.Model, overrides)
-	if err != nil {
-		return out, err
-	}
 	// A resolved zero rate stays priced at zero even when no Fast multiplier
 	// exists (including explicit zero-cost local overrides).
-	if found && rate.InputNanoPerToken == 0 && rate.CachedNanoPerToken == 0 &&
-		rate.CacheWriteNanoPerToken != nil && *rate.CacheWriteNanoPerToken == 0 && rate.OutputNanoPerToken == 0 {
+	if found && rate.zero() {
 		return out, nil
 	}
 	n, d, ok := speedMultiplier(rate.CanonicalModel, out.mode)

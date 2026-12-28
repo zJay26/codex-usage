@@ -55,6 +55,13 @@ func (s *Store) SessionRelationships(ctx context.Context) (map[string]model.Sess
 		if err := rows.Scan(&item.SessionID, &item.Title, &item.ParentSessionID, &item.ForkedFromID); err != nil {
 			return nil, err
 		}
+		item.SessionID = SessionKey(item.SessionID)
+		if item.ParentSessionID != "" {
+			item.ParentSessionID = SessionKey(item.ParentSessionID)
+		}
+		if item.ForkedFromID != "" {
+			item.ForkedFromID = SessionKey(item.ForkedFromID)
+		}
 		out[item.SessionID] = item
 	}
 	return out, rows.Err()

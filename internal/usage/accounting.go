@@ -11,13 +11,32 @@ import (
 
 type recordError struct{ error }
 
-func (s *Scanner) scanFile(ctx context.Context, home, path string, meta model.SessionInfo) (fileScanResult, error) {
+func (s *Scanner) scanFile(ctx context.Context, home, path string, meta model.SessionInfo, movedFrom string) (fileScanResult, error) {
 	var result fileScanResult
 	err := s.Store.Ingest(ctx, func(tx *store.Store) error {
-		worker := &Scanner{Store: tx, MaxRelevantRecord: s.MaxRelevantRecord, Now: s.Now}
+		worker := &Scanner{Store: tx, MaxRelevantRecord: s.MaxRelevantRecord, Now: s.Now, rollouts: s.rollouts}
 		info, err := os.Stat(path)
 		if err != nil {
 			return err
+		}
+		if movedFrom != "" {
+			old, exists, readErr := tx.GetCursor(ctx, movedFrom)
+			if readErr != nil {
+				return readErr
+			}
+			if exists && old.SessionID != "" && rolloutOwner(ctx, path) == old.SessionID {
+				verified, verifyErr := worker.verifyReplacement(ctx, home, path, old, info)
+				if verifyErr != nil {
+					return verifyErr
+				}
+				if !verified {
+					return &RebuildRequiredError{Kind: "rollout_rewritten", Path: path, Detail: "迁移后的会话日志无法复核历史用量"}
+				}
+				// 同一事务中清除，后续扫描失败时旧提示也会保留。
+				if clearErr := tx.ClearResolvedFileWarnings(ctx, movedFrom); clearErr != nil {
+					return clearErr
+				}
+			}
 		}
 		result, err = worker.scanFileTransaction(ctx, home, path, meta, info)
 		return err

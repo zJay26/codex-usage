@@ -11,11 +11,16 @@ import (
 )
 
 type responseUsageRecord struct {
+	Model      string      `json:"model"`
 	ThreadID   string      `json:"thread_id"`
 	TurnID     string      `json:"turn_id"`
 	ResponseID string      `json:"response_id"`
 	Usage      tokenVector `json:"usage"`
 	TurnUsage  tokenVector `json:"turn_token_usage"`
+}
+
+func responseEventID(session, response string) string {
+	return fmt.Sprintf("jsonl-response:%x", sha256.Sum256([]byte(session+"\x00"+response)))
 }
 
 func (s *Scanner) processResponse(ctx context.Context, env envelope, path, home string, meta model.SessionInfo, cursor *store.FileCursor, result *fileScanResult) error {
@@ -37,8 +42,8 @@ func (s *Scanner) processResponse(ctx context.Context, env envelope, path, home 
 	if err != nil {
 		return &recordError{err}
 	}
-	if cursor.TurnID == "" {
-		cursor.TurnID = record.TurnID
+	if cursor.ForkedFromID != "" {
+		cursor.Accounting.ForkBaseChecked = true
 	}
 	before, err := s.Store.TurnUsage(ctx, record.ThreadID, record.TurnID)
 	if err != nil {
@@ -52,9 +57,20 @@ func (s *Scanner) processResponse(ctx context.Context, env envelope, path, home 
 	if err != nil {
 		return err
 	} // Roll back the file transaction on identity conflicts.
+	// 压缩请求可能先于新一轮的 turn_context。只让新的有效请求或已声明
+	// 的新轮次推进游标，迟到的旧请求副本不能把游标退回上一轮。
+	if cursor.TurnID == "" || cursor.Accounting.PendingTurnID == record.TurnID || inserted && total.Total > before.Total {
+		if cursor.TurnID != record.TurnID {
+			cursor.Model = ""
+		}
+		cursor.TurnID = record.TurnID
+		cursor.Accounting.PendingTurnID = ""
+	}
 	if !inserted || total.Total <= before.Total {
 		result.Duplicates++
-		return nil
+		// A replay is not a new request. Settings at this offset tell us
+		// nothing about the mode when the response was first accounted.
+		return s.Store.FillResponseModel(ctx, responseEventID(record.ThreadID, record.ResponseID), home, record.ThreadID, record.TurnID, record.Model)
 	}
 	confidence := model.ConfidenceExact
 	if !delta.Equal(u) {
@@ -68,9 +84,10 @@ func (s *Scanner) processResponse(ctx context.Context, env envelope, path, home 
 		}
 	}
 	event := model.UsageEvent{
-		ID:        fmt.Sprintf("jsonl-response:%x", sha256.Sum256([]byte(record.ThreadID+"\x00"+record.ResponseID))),
-		SessionID: record.ThreadID, TurnID: record.TurnID, Timestamp: at, ObservedAt: s.Now(),
-		Model: firstNonEmpty(cursor.Model, meta.Model), Source: firstNonEmpty(cursor.Source, meta.Source, meta.ThreadSource),
+		ID:          responseEventID(record.ThreadID, record.ResponseID),
+		ServiceMode: appliedMode(cursor),
+		SessionID:   record.ThreadID, TurnID: record.TurnID, Timestamp: at, ObservedAt: s.Now(),
+		Model: firstNonEmpty(record.Model, cursor.Model), Source: firstNonEmpty(cursor.Source, meta.Source, meta.ThreadSource),
 		AgentType: firstNonEmpty(cursor.AgentType, meta.AgentType, "main"), ProjectPath: firstNonEmpty(cursor.ProjectPath, meta.ProjectPath),
 		ThreadTitle: meta.Title, Usage: delta, Provenance: model.ProvenanceSessionJSONL, Confidence: confidence, CodexHome: home,
 	}

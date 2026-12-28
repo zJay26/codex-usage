@@ -211,3 +211,48 @@ func TestScannerJSONLModeSwitchAndMissingDoNotInherit(t *testing.T) {
 		t.Fatalf("%+v", x)
 	}
 }
+
+func TestStructuredDiagnosticModes(t *testing.T) {
+	const tags = "feedback_tags"
+	const handlers = "codex_core::session::handlers"
+	const head = "session_loop{thread_id=s}:"
+	const sample = head + `turn{model="example"}:run_sampling_request{turn_id=t model="example"}:try_run_sampling_request{turn_id=t}: tags_json={"feature.fast_mode":"true","service_tier":"ultrafast"}`
+	const input = head + ` Submission thread_id=s submission_id=t operation="turn_input" parent_turn_id=None root_turn_id=None op=TurnInput { requested_settings: ThreadSettingsOverrides { service_tier: Some(Some("priority")) } }`
+	for _, tt := range []struct{ target, body, want string }{
+		{tags, sample, model.ModeUltrafast},
+		{handlers, input, model.ModeFast},
+		{handlers, strings.Replace(input, `Some(Some("priority"))`, "None", 1), ""},
+		{handlers, strings.Replace(input, "thread_id=s submission", "thread_id=other submission", 1), ""},
+		{tags, strings.Replace(sample, "turn_id=t", "turn_id=other", 1), ""},
+		{tags, strings.Replace(sample, "thread_id=s", "thread_id=other", 1), ""},
+		{tags, strings.Replace(sample, `,"service_tier":"ultrafast"`, "", 1), ""},
+		{tags, head + ` message="run_sampling_request{turn_id=t}" tags_json={"service_tier":"fast"}`, ""},
+		{handlers, sample, ""},
+	} {
+		turn, m, ok := diagnosticMode("s", tt.target, tt.body)
+		if ok != (tt.want != "") || ok && (turn != "t" || m.ServiceMode != tt.want) {
+			t.Fatalf("got %q %+v %v for %s", turn, m, ok, tt.body)
+		}
+	}
+}
+
+func TestDiagnosticFallbackCannotChangePerResponseSettings(t *testing.T) {
+	st, home, path := accountingFixture(t)
+	appendAccounting(t, path, accountingMeta+simpleTurn("t")+responseN("scope-test", "t", "r1", 1, 1)+appliedSettings("scope-test", "priority")+responseN("scope-test", "t", "r2", 2, 3))
+	logDB, err := sql.Open("sqlite", filepath.Join(home, "logs_2.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logDB.Close()
+	if _, err := logDB.Exec("CREATE TABLE logs(id INTEGER PRIMARY KEY,ts INTEGER,thread_id TEXT,target TEXT,feedback_log_body TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := logDB.Exec("INSERT INTO logs VALUES(1,100,'scope-test','feedback_tags',?)", `session_loop{thread_id=scope-test}:run_sampling_request{turn_id=t}: tags_json={"service_tier":"ultrafast"}`); err != nil {
+		t.Fatal(err)
+	}
+	scanResponses(t, st, home)
+	x, err := st.Summary(context.Background(), model.Filter{})
+	if err != nil || x.Modes.Fast.Total != 3 || x.Modes.Ultrafast.Total != 1 {
+		t.Fatalf("bad fallback %+v %v", x, err)
+	}
+}

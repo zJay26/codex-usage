@@ -38,6 +38,7 @@ type Server struct {
 	LoadPricingOverrides func() (map[string]pricing.Override, error)
 	SavePricingOverrides func(map[string]pricing.Override) error
 
+	dashboardCache       boundedCache[dashboardKey, []byte]
 	scanMu               sync.Mutex
 	pricingMu            sync.Mutex
 	dimensionMu          sync.Mutex
@@ -64,15 +65,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/status", s.handleStatus)
 	mux.HandleFunc("/api/v1/updates", s.handleUpdates)
 	mux.HandleFunc("/api/v1/updates/", s.handleUpdates)
-	mux.HandleFunc("/api/v1/summary", s.handleSummary)
-	mux.HandleFunc("/api/v1/timeseries", s.handleTimeseries)
-	mux.HandleFunc("/api/v1/breakdown", s.handleBreakdown)
+	mux.HandleFunc("/api/v1/summary", s.dashboard(false, (*Server).handleSummary))
+	mux.HandleFunc("/api/v1/analytics", s.dashboard(true, (*Server).handleAnalytics))
+	mux.HandleFunc("/api/v1/timeseries", s.dashboard(false, (*Server).handleTimeseries))
+	mux.HandleFunc("/api/v1/breakdown", s.dashboard(false, (*Server).handleBreakdown))
 	mux.HandleFunc("/api/v1/dimensions", s.handleDimensions)
-	mux.HandleFunc("/api/v1/session-tree", s.handleSessionTree)
+	mux.HandleFunc("/api/v1/session-tree", s.dashboard(true, (*Server).handleSessionTree))
 	mux.HandleFunc("/api/v1/sessions", s.handleSessions)
 	mux.HandleFunc("/api/v1/session-estimates", s.handleSessionEstimates)
 	mux.HandleFunc("/api/v1/warnings", s.handleWarnings)
-	mux.HandleFunc("/api/v1/cost-estimate", s.handleCostEstimate)
+	mux.HandleFunc("/api/v1/cost-estimate", s.dashboard(true, (*Server).handleCostEstimate))
 	mux.HandleFunc("/api/v1/pricing", s.handlePricing)
 	mux.HandleFunc("/api/v1/pricing/overrides", s.handlePricingOverrides)
 	mux.HandleFunc("/api/v1/rescan", s.handleRescan)
@@ -157,6 +159,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"pricing_revision": fmt.Sprintf("%x", sha256.Sum256(encoded)),
 		"url":              s.URL(),
 		"scanning":         s.scanning.Load() || s.Scanner.Busy(),
+		"last_attempt":     s.Scanner.LastAttempt(),
+		"scan_progress":    s.Scanner.Progress(),
 		"status":           status,
 		"configured_homes": homes,
 		"privacy": map[string]any{
@@ -240,7 +244,11 @@ func (s *Server) handleBreakdown(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dimension": dimension, "items": items})
+	var total, groups int64
+	if len(items) > 0 {
+		total, groups = items[0].TotalTokens, items[0].TotalGroups
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dimension": dimension, "items": items, "total_tokens": total, "total_groups": groups})
 }
 
 func (s *Server) handleDimensions(w http.ResponseWriter, r *http.Request) {
@@ -278,6 +286,17 @@ func (s *Server) handleWarnings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	attempt := s.Scanner.LastAttempt()
+	for i := range items {
+		switch items[i].Kind {
+		case "rollout_rewritten", "rollout_truncated", "rollout_zstd", "rollout_scan", "rollout_stat", "counter_scope_replay", "fork_replay_detected":
+			if attempt.Blocked(items[i].Path) {
+				items[i].FileState = "blocked"
+			} else if attempt != nil && (!attempt.Failed || attempt.BlockedFiles > 0) {
+				items[i].FileState = "history"
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -482,7 +501,8 @@ func (s *Server) handleRescan(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &rebuildErr) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error": err.Error(), "rebuild_required": true,
-				"kind": rebuildErr.Kind, "path": rebuildErr.Path, "detail": rebuildErr.Detail,
+				"result": result,
+				"kind":   rebuildErr.Kind, "path": rebuildErr.Path, "detail": rebuildErr.Detail,
 			})
 			return
 		}
@@ -502,6 +522,43 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if task := r.URL.Query().Get("task"); task != "" {
+		err = s.Store.ReadSnapshot(r.Context(), func(data *store.Store) error {
+			ranks, err := data.SessionRanks(r.Context(), filter)
+			if err != nil {
+				return err
+			}
+			meta, err := data.SessionRelationships(r.Context())
+			if err != nil {
+				return err
+			}
+			roots := resolveRoots(ranks, meta)
+			root, ok := roots[task]
+			if !ok {
+				root, ok = roots[store.SessionKey(task)]
+			}
+			if !ok {
+				http.Error(w, "No matching task", http.StatusNotFound)
+				return nil
+			}
+			var ids []string
+			for id := range ranks {
+				if roots[id] == root {
+					ids = append(ids, id)
+				}
+			}
+			(&Server{Store: data}).streamExport(w, r, store.SessionScope(filter, ids))
+			return nil
+		})
+		if err != nil {
+			writeError(w, err)
+		}
+		return
+	}
+	s.streamExport(w, r, filter)
+}
+func (s *Server) streamExport(w http.ResponseWriter, r *http.Request, filter model.Filter) {
+	var err error
 	format := strings.ToLower(r.URL.Query().Get("format"))
 	if format == "" {
 		format = "json"
@@ -654,6 +711,12 @@ func parseFilterIn(query url.Values, loc *time.Location) (model.Filter, error) {
 	filter.CostBasis = query.Get("cost_basis")
 	if !pricing.ValidBasis(filter.CostBasis) {
 		return filter, fmt.Errorf("cost_basis: 不支持的计价口径 %q", filter.CostBasis)
+	}
+	filter.Empty = query.Get("empty")
+	switch filter.Empty {
+	case "", "model", "project", "source", "agent_type":
+	default:
+		return filter, fmt.Errorf("empty: invalid dimension %q", filter.Empty)
 	}
 	filter.Model = query.Get("model")
 	filter.Source = query.Get("source")

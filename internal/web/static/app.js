@@ -102,15 +102,18 @@ function resetDisplayPreferences() {
 
 const state = {
   view: "overview",
-  viewVisited: { overview: true, daily: false, details: false },
+  viewVisited: { overview: true, daily: false, details: false, analytics: false },
   overviewRange: "7d",
   customRange: null,
   customRangeLoading: false,
   customRangeError: "",
   detailRange: "30d",
+  selectedWindow: null,
   detailDimension: "model",
   filters: {},
   status: null,
+  connectedAt: null,
+  disconnected: false,
   hourlyLoaded: false,
   hourlyDate: "",
   followHourlyDate: true,
@@ -130,12 +133,18 @@ const state = {
   statusQualityNotes: [],
   dataQualityNotes: [],
   sessionSearch: "",
-  sessionView: "list", treeOffset: 0, treeItems: [], treeCollapsed: new Set(),
-  requestSerial: { overview: 0, hourly: 0, hourlyContext: 0, daily: 0, day: 0, breakdown: 0, sessions: 0, estimates: 0 }
+  sessionView: "list",
+  sessionOffset: 0,
+  sessionQueryKey: "",
+  treeItems: [],
+  treeCollapsed: new Set(),
+  requestSerial: { status: 0, pricing: 0, overview: 0, hourly: 0, hourlyContext: 0, daily: 0, day: 0, breakdown: 0, sessions: 0, estimates: 0 }
 };
 
 const responseCache = new Map();
+const revisions = new WeakMap();
 const inflightRequests = new Map();
+const SESSION_PAGE_SIZE = {list: 100, tree: 20};
 const DATA_CACHE_LIMIT = 128;
 const DATA_CACHE_TTL = 5 * 60_000;
 const VISIBLE_STATUS_POLL_MS = 30_000;
@@ -226,6 +235,11 @@ function fillCompleteHours(rawPoints, windows) {
 }
 
 function rangeBounds(range) {
+  if (range === "selection" && state.selectedWindow) {
+    if (state.filters.date) return {};
+    const { since, until } = state.selectedWindow;
+    return { since, until, label: spanLabel(since, until) };
+  }
   if (range === "custom") {
     if (state.filters.date) return {};
     const { since, until } = state.customRange;
@@ -239,6 +253,31 @@ function rangeBounds(range) {
     until: dateKey(addDays(today, 1)),
     label: rangeLabel(range)
   };
+}
+
+function spanLabel(since, until) {
+  const display = value => value.endsWith("Z")
+    ? i18n.formatDateTime(value, { timeZone: measurementTimezone, timeZoneName: "shortOffset" })
+    : value.replace("T", " ");
+  return t("export.span", { start: display(since), end: display(until) });
+}
+
+// Use the accounting window itself, not the browser's local clock. In
+// particular the two 01:00 buckets on a DST transition are different instants.
+function openDetailRange(range, window = null) {
+  state.detailRange = range;
+  state.selectedWindow = window;
+  if (window) delete state.filters.date;
+  state.sessionSearch = "";
+  clearTimeout(sessionSearchTimer);
+  $("#sessionSearch").value = "";
+  $("#sessionSearchClear").classList.add("hidden");
+  state.sessionOffset = 0;
+  resetDataSelections();
+  syncFilterForm();
+  renderFilterChips();
+  switchView("details");
+  $("#tab-details").focus({ preventScroll: true });
 }
 
 function syncCustomRangeControls() {
@@ -280,6 +319,7 @@ function queryCustomRange(event) {
     return;
   }
   state.customRange = { since, until };
+  state.detailRange = "custom";
   state.customRangeError = "";
   state.pulseDate = "";
   loadOverview();
@@ -316,7 +356,7 @@ function monthBounds(cursor = state.monthCursor || accountingMonth()) {
 
 function currentBounds() {
   if (state.view === "daily") return monthBounds();
-  if (state.view === "details") return rangeBounds(state.detailRange);
+  if (state.view === "details" || state.view === "analytics") return rangeBounds(state.detailRange);
   return rangeBounds(state.overviewRange);
 }
 
@@ -333,10 +373,17 @@ const fullToken = (value = 0) => i18n.formatNumber(Number(value || 0));
 const formatUSD = (value = "0") => {
   const amount = Number(value || 0);
   if (!Number.isFinite(amount)) return "—";
+  if (amount > 0 && amount < .000001) return "<$0.000001";
   const digits = amount >= 100 ? 2 : amount >= 1 ? 2 : amount >= .01 ? 3 : 6;
   return `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: digits })}`;
 };
-const formatPercent = (value = 0) => `${(Number(value || 0) * 100).toFixed(1)}%`;
+// Keep small nonzero costs and incomplete coverage visibly distinct from
+// free usage and 100% pricing, even on very large ledgers.
+const formatPercent = (value = 0) => {
+  if (value > 0 && value < .0005) return "<0.1%";
+  if (value < 1 && value >= .9995) return ">99.9%";
+  return `${(Number(value || 0) * 100).toFixed(1)}%`;
+};
 const localTime = (value) => value ? i18n.formatDateTime(value, {timeZone:measurementTimezone}) : "—";
 const shortId = (value = "") => value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value || "—";
 const shortPath = (value = "") => {
@@ -355,7 +402,7 @@ const confidenceLabel = (value) => {
 
 async function api(path, options = {}) {
   const method = String(options.method || "GET").toUpperCase();
-  const cacheable = method === "GET" && !path.startsWith("/api/v1/status") && !path.startsWith("/api/v1/warnings") && !path.startsWith("/api/v1/updates");
+  const cacheable = method === "GET" && path !== "/api/v1/pricing" && !path.startsWith("/api/v1/status") && !path.startsWith("/api/v1/warnings") && !path.startsWith("/api/v1/updates");
   const requestGeneration = cacheGeneration;
   const key = `${requestGeneration}:${method} ${path}`;
   if (cacheable) {
@@ -383,6 +430,8 @@ async function api(path, options = {}) {
       error.payload = payload;
       throw error;
     }
+    const revision = response.headers.get("X-Data-Revision");
+    if (revision != null && payload && typeof payload === "object") revisions.set(payload, revision);
     if (cacheable && requestGeneration === cacheGeneration) {
       if (responseCache.size >= DATA_CACHE_LIMIT) responseCache.delete(responseCache.keys().next().value);
       responseCache.set(key, { payload, expires: Date.now() + DATA_CACHE_TTL });
@@ -411,7 +460,7 @@ function filterQuery(extra = {}, filters = state.filters) {
   }
   for (const [key, value] of Object.entries(values)) {
     if (key === "label") continue;
-    if (value !== undefined && value !== null && value !== "" && value !== "all") query.set(key, value);
+    if (value !== undefined && value !== null && value !== "") query.set(key, value);
   }
   return query.toString();
 }
@@ -438,8 +487,11 @@ function modeText(row = {}) {
 }
 function modeDetail(row = {}, compact = false) {
   const m = modesFor(row);
+  const unknown = usageTotal(m.unknown);
   const fast = `<span class="mode-fast">${acceleratedText(row)}</span>`;
-  return compact ? fast : `<span>${t("mode.regular")} ${formatToken(usageTotal(m.regular))}</span> / ${fast}`;
+  const note = unknown ? `<span class="mode-unknown" title="${escapeHTML(t("mode.unknownNote", { tokens: fullToken(unknown) }))}">${t("mode.unknownShort", { tokens: formatToken(unknown) })}</span>` : "";
+  const regular = unknown ? t("mode.regularAssumed") : t("mode.regular");
+  return compact ? fast + note : `<span>${regular} ${formatToken(usageTotal(m.regular))}</span> / ${fast}${note ? ` · ${note}` : ""}`;
 }
 function costRulesDate(report = {}) {
   const date = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "")
@@ -447,6 +499,7 @@ function costRulesDate(report = {}) {
   return t("mode.ruleDates", {apiDate: date(report.catalog_as_of), fastDate: date(report.fast_rules_as_of)});
 }
 function costModes(estimate = {}) {
+  if (!Number(estimate.priced_tokens)) return "";
   const ultra = Number(estimate.ultrafast_mode_usd || 0);
   const fast = Number(estimate.fast_mode_usd || 0) - ultra;
   return `${t("mode.regular")} ${formatUSD(estimate.regular_mode_usd ?? estimate.usd ?? 0)} / Fast ${formatUSD(fast)}` +
@@ -471,7 +524,9 @@ function estimateLabel(estimate = {}) {
 }
 
 function estimateDisplay(estimate = {}) {
-  return estimateTokens(estimate) ? formatUSD(estimate.usd) : "—";
+  if (!estimateTokens(estimate)) return "—";
+  if (!Number(estimate.priced_tokens)) return t("dynamic.unpriced");
+  return formatUSD(estimate.usd);
 }
 
 function reasonSummary(estimate = {}) {
@@ -497,11 +552,38 @@ function renderQualityBanner() {
   const banner = $("#coverageBanner");
   const notes = [...new Set([...state.statusQualityNotes, ...state.dataQualityNotes].filter(Boolean))];
   banner.classList.toggle("hidden", notes.length === 0);
-  $("#coverageText").textContent = notes.join("；");
+  $("#coverageText").textContent = notes.join(" · ");
+}
+
+function showOfflineStatus() {
+  state.disconnected = true;
+  $("#connectionBanner").hidden = false;
+  $("#lastConnected").textContent = state.connectedAt
+    ? t("status.stale", {time: localTime(state.connectedAt)})
+    : t("status.unavailable");
+  $("#machinePill").title = $("#sourceStatus").textContent = t("status.offline");
+  $("#machinePill").setAttribute("aria-label", t("status.offline"));
+  $("#sourceDot").className = "status-dot warn";
+  $(".scan-icon").classList.remove("spin");
+  $("#scanButton").disabled = true;
 }
 
 async function loadStatus() {
-  const payload = await api("/api/v1/status");
+  const serial = ++state.requestSerial.status;
+  let payload;
+  try {
+    payload = await api("/api/v1/status", { signal: AbortSignal.timeout?.(15000) });
+    if (!payload?.status) throw new Error(t("status.offline"));
+  } catch (error) {
+    if (serial !== state.requestSerial.status) return false;
+    showOfflineStatus();
+    throw error;
+  }
+  if (serial !== state.requestSerial.status) return false;
+  const recovered = state.disconnected;
+  state.connectedAt = new Date();
+  state.disconnected = false;
+  $("#connectionBanner").hidden = true;
   state.status = payload;
   const status = payload.status || {};
   if (status.accounting_timezone && status.accounting_timezone !== measurementTimezone) {
@@ -517,24 +599,43 @@ async function loadStatus() {
   const clockChanged = state.closedHour != null && state.closedHour !== closedHour;
   if (clockChanged && state.followHourlyDate) state.hourlyDate = "";
   state.closedHour = closedHour;
-  if (revisionChanged) state.filterOptions = null;
-  if (revisionChanged || clockChanged) invalidateDataCache();
+  if (recovered || revisionChanged) state.filterOptions = null;
+  if (recovered || revisionChanged || clockChanged) invalidateDataCache();
   state.dataRevision = revision;
   const machine = status.machine || {};
   const machineName = machine.label || machine.hostname || t("common.localMachine");
   $("#machineLabel").textContent = machineName;
-  $("#machinePill").title = t("dynamic.machineAria", { machine: machineName });
   $("#machinePill").setAttribute("aria-label", t("dynamic.machineAria", { machine: machineName }));
   $("#machineId").textContent = shortId(machine.id || "");
   $("#machineId").title = machine.id || "";
   $("#lastScan").textContent = localTime(status.last_scan);
-  $("#sourceStatus").textContent = t("dynamic.jsonlOnly");
-  $("#sourceDot").className = "status-dot live";
+  const attempt = payload.last_attempt;
+  const skipped = Number(attempt?.blocked_files || 0);
+  const unhealthy = skipped > 0 || attempt?.failed;
+  const source = skipped ? "scan.partial" : attempt?.failed ? "scan.failed" : payload.scanning ? "scan.running" : "dynamic.jsonlOnly";
+  const files = payload.scan_progress;
+  const remaining = files && t("scan.remaining", {
+    count: i18n.formatNumber(Math.max(0, files.total - files.checked)),
+    total: i18n.formatNumber(files.total)
+  });
+  const scanState = remaining ? (files.homes > 1 ? `${files.home}/${files.homes} · ${remaining}` : remaining) : t(source);
+  $("#sourceStatus").textContent = scanState;
+  $("#machinePill").title = `${machineName} · ${scanState}`;
+  $("#sourceDot").className = "status-dot " + (unhealthy || status.warning_count ? "warn" : payload.scanning || !status.last_scan ? "neutral" : "live");
+  const progress = status.mode_backfill || [];
+  const modeStatus = progress.some(p => p.state === "unavailable") ? "mode.unavailable" :
+    progress.some(p => p.state !== "complete" || p.last_id < p.target_id) ? "mode.backfill" :
+    progress.length ? "mode.checked" : "mode.jsonlOnly";
+  $("#modeProgress").textContent = t(modeStatus);
   $("#versionLabel").textContent = `v${payload.version || "—"}`;
   $("#scanButton").disabled = Boolean(payload.scanning);
   $(".scan-icon").classList.toggle("spin", Boolean(payload.scanning));
 
   const notes = [];
+  if (unhealthy) {
+    notes.push(skipped ? t("scan.skipped", { count: i18n.formatNumber(skipped) }) : t("scan.failed"));
+    if (status.last_scan) notes.push(`${t("provenance.lastScan")} ${localTime(status.last_scan)}`);
+  }
   if (status.accounting_upgrade_note) notes.push(t("accounting.upgradeNote"));
   if (status.warning_count) notes.push(t("dynamic.warningCount", { count: i18n.formatNumber(status.warning_count) }));
   for (const home of status.codex_homes || []) {
@@ -542,15 +643,16 @@ async function loadStatus() {
   }
   state.statusQualityNotes = notes;
   renderQualityBanner();
-  return revisionChanged || clockChanged;
+  return recovered || revisionChanged || clockChanged;
 }
 
 function hydrateSelect(selector, items, placeholder) {
   const select = $(selector);
-  const selected = select.value || state.filters[Object.entries(FILTER_FIELDS).find(([, item]) => item.selector === selector)?.[0]] || "";
-  const values = [...new Set((items || []).map((item) => typeof item === "string" ? item : item.key).filter((key) => key && key !== "未知" && key !== "Unknown"))];
+  const selected = select.value;
+  const values = [...new Set((items || []).map((item) => typeof item === "string" ? item : item.key).filter(Boolean))];
   select.innerHTML = `<option value="">${escapeHTML(placeholder)}</option>${values.map((value) => `<option value="${escapeHTML(value)}">${escapeHTML(value)}</option>`).join("")}`;
-  if (values.includes(selected)) select.value = selected;
+  if (selected && !values.includes(selected)) select.add(new Option(selected, selected));
+  select.value = selected;
 }
 
 function renderFilterOptions() {
@@ -580,11 +682,12 @@ function renderFilterChips() {
   $("#filterCount").textContent = entries.length;
   $("#filterChips").innerHTML = entries.map(([key, value]) => {
     const display = key === "date" ? i18n.formatDate(dateFromKey(value), { year: "numeric", month: "short", day: "numeric" })
+      : key === "empty" ? t("details.missing")
       : key === "project" ? shortPath(value)
       : key === "mode" ? t(value === "regular" ? "mode.regularAssumed" : `mode.${value}`)
       : key === "confidence" ? confidenceLabel(value)
         : key === "session_id" ? shortId(value) : value;
-    const label = fieldLabel(key);
+    const label = fieldLabel(key === "empty" ? value : key);
     return `<span class="filter-chip" title="${escapeHTML(value)}"><span>${escapeHTML(label)} · ${escapeHTML(display)}</span><button class="pressable" type="button" data-remove-filter="${escapeHTML(key)}" aria-label="${escapeHTML(t("dynamic.removeFilter", { label }))}">×</button></span>`;
   }).join("");
   $$('[data-remove-filter]').forEach((button) => button.addEventListener("click", () => {
@@ -598,11 +701,21 @@ function renderFilterChips() {
 }
 
 function syncFilterForm() {
-  for (const [key, meta] of Object.entries(FILTER_FIELDS)) $(meta.selector).value = state.filters[key] || "";
+  $("#filterForm").removeAttribute("data-reset");
+  for (const [key, meta] of Object.entries(FILTER_FIELDS)) {
+    const control = $(meta.selector);
+    const value = state.filters[key] || "";
+    // Drills can target values not yet loaded or outside /dimensions' limit.
+    if (value && control.options && ![...control.options].some(option => option.value === value)) {
+      control.add(new Option(value, value));
+    }
+    control.value = value;
+  }
   $("#filterDate").max = todayKey();
 }
 
 function resetDataSelections() {
+  clearTaskAnalysis();
   state.hourlyPointDate = "";
   state.pulseDate = "";
   const filteredDate = state.filters.date || "";
@@ -621,12 +734,13 @@ function resetDataSelections() {
 
 function applyFiltersFromForm() {
   if (!$("#filterForm").reportValidity()) return;
-  const filters = { ...state.filters };
+  const filters = $("#filterForm").hasAttribute("data-reset") ? {} : { ...state.filters };
   for (const [key, meta] of Object.entries(FILTER_FIELDS)) {
     const value = $(meta.selector).value;
     if (value) filters[key] = value;
     else delete filters[key];
   }
+  if (filters.empty && filters[filters.empty]) delete filters.empty;
   state.filters = filters;
   resetDataSelections();
   renderFilterChips();
@@ -665,6 +779,9 @@ async function loadOverview({ preserve = false } = {}) {
       $("#overviewTokenModes").textContent = "";
       $("#overviewTokenBreakdown").textContent = "";
       $("#overviewCostModes").textContent = "";
+      $("#costEquation").hidden = true;
+      $("#overviewModeBar").hidden = true;
+      $("#modeCoverage").hidden = true;
       $("#overviewCostNote").textContent = "";
       $("#overviewCoverage").textContent = t("overview.estimating");
       $("#overviewCoverageBar").style.width = "0%";
@@ -674,28 +791,60 @@ async function loadOverview({ preserve = false } = {}) {
   }
   loadHourlyUsage({ preserve: preserve || state.hourlyLoaded });
   $("#view-overview").setAttribute("aria-busy", "true");
-  let firstError = null;
-  await Promise.all([
-    api(apiURL("/api/v1/summary", bounds)).then((summary) => {
+  const summaryURL = apiURL("/api/v1/summary", bounds);
+  const costURL = apiURL("/api/v1/cost-estimate", { ...bounds, bucket: "day", ...(custom ? { fill_days: "0" } : {}) });
+  let summaryOnly;
+  try {
+    // A writer may commit between these two requests. Never present a token
+    // total and price from different ledger snapshots. Retry once, not forever.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const [tokens, pricing] = await Promise.allSettled([api(summaryURL), api(costURL)]);
       if (serial !== state.requestSerial.overview) return;
+      if (tokens.status === "rejected") throw tokens.reason;
+      if (pricing.status === "rejected") {
+        summaryOnly = tokens.value;
+        throw pricing.reason;
+      }
+      const summary = tokens.value, cost = pricing.value;
+      const left = revisions.get(summary);
+      const right = revisions.get(cost);
+      if (left != null && right != null && left !== right) {
+        invalidateDataCache();
+        if (attempt) throw new Error(t("details.ledgerMismatch"));
+        continue;
+      }
       renderOverviewSummary(summary);
-    }).catch((error) => { firstError ||= error; }),
-    api(apiURL("/api/v1/cost-estimate", { ...bounds, bucket: "day", ...(custom ? { fill_days: "0" } : {}) })).then((cost) => {
-      if (serial !== state.requestSerial.overview) return;
       renderOverviewCost(cost);
-    }).catch((error) => { firstError ||= error; })
-  ]);
-  if (serial !== state.requestSerial.overview) return;
-  $("#view-overview").removeAttribute("aria-busy");
-  state.customRangeLoading = false;
-  if (firstError) {
-    if (custom) {
-      state.customRangeError = t("dynamic.overviewError", { error: firstError.message });
-      $("#overviewTotal").classList.remove("loading");
-      $("#overviewCost").classList.remove("loading");
-    } else toast(t("dynamic.overviewError", { error: firstError.message }), true);
+      return;
+    }
+  } catch (error) {
+    if (serial !== state.requestSerial.overview) return;
+    const message = t("dynamic.overviewError", { error: error.message });
+    if (custom) state.customRangeError = message;
+    else toast(message, true);
+    for (const id of ["overviewTotal", "overviewCost"]) {
+      const node = $("#" + id);
+      node.textContent = "—";
+      node.classList.remove("loading");
+      node.removeAttribute("title");
+    }
+    for (const id of ["overviewExactTotal", "overviewTokenModes", "overviewTokenBreakdown", "overviewCostModes", "overviewCostNote"]) {
+      $("#" + id).textContent = "";
+    }
+    $("#costEquation").hidden = $("#overviewModeBar").hidden = $("#modeCoverage").hidden = true;
+    $("#overviewCoverage").textContent = t("details.costUnavailable");
+    $("#overviewCostNote").removeAttribute("title");
+    $("#overviewCoverageBar").style.width = "0";
+    renderPulse([]);
+    renderOverviewModels([]);
+    if (summaryOnly) renderOverviewSummary(summaryOnly);
+  } finally {
+    if (serial === state.requestSerial.overview) {
+      $("#view-overview").removeAttribute("aria-busy");
+      state.customRangeLoading = false;
+      syncCustomRangeControls();
+    }
   }
-  syncCustomRangeControls();
 }
 
 async function loadHourlyUsage({ preserve = false } = {}) {
@@ -825,6 +974,7 @@ function tokenMetrics(usage, reasoningLabel = t("usage.reasoning")) {
 }
 
 function renderHourlySelection(point) {
+  $("#viewHourDetails").disabled = !point;
   const totalNode = $("#hourlyTotal");
   if (!point) {
     $("#hourlyModes").innerHTML = "";
@@ -857,12 +1007,9 @@ function renderHourlyContext(report, point) {
   const estimate = report?.summary || {};
   const pointUsage = point?.usage || emptyUsage();
   const hasUsage = usageTotal(pointUsage) > 0 || estimateTokens(estimate) > 0;
-  const pricedTokens = Number(estimate.priced_tokens || 0);
   const costNode = $("#hourlyCost");
-  costNode.textContent = !hasUsage ? formatUSD(0)
-    : estimateTokens(estimate) && !pricedTokens ? t("dynamic.unpriced")
-      : estimateDisplay(estimate);
-  costNode.title = hasUsage ? `${formatUSD(estimate.usd)} · ${estimateLabel(estimate)}` : t("hourly.noUsage");
+  costNode.textContent = estimateDisplay(estimate);
+  costNode.title = hasUsage ? `${estimateDisplay(estimate)} · ${estimateLabel(estimate)}` : t("hourly.noUsage");
   costNode.classList.remove("loading");
   const reasons = reasonSummary(estimate);
   $("#hourlyCostNote").textContent = `${costModes(estimate)}`;
@@ -873,8 +1020,7 @@ function renderHourlyContext(report, point) {
   $("#hourlyModels").innerHTML = visibleModels.length ? visibleModels.map((item) => {
     const tokens = usageTotal(item.usage);
     const modelEstimate = item.estimate || {};
-    const modelCost = estimateTokens(modelEstimate) && !Number(modelEstimate.priced_tokens || 0)
-      ? t("dynamic.unpriced") : estimateDisplay(modelEstimate);
+    const modelCost = estimateDisplay(modelEstimate);
     return `<span class="hourly-model-chip" title="${escapeHTML(`${item.key} · ${fullToken(tokens)} Token · ${modelCost}`)}"><strong>${escapeHTML(item.key || t("common.unknownModel"))}</strong><small>${escapeHTML(`${formatToken(tokens)} · ${modelCost}`)}</small></span>`;
   }).join("") + (models.length > visibleModels.length ? `<span class="hourly-model-more">${escapeHTML(t("hourly.moreModels", { count: i18n.formatNumber(models.length - visibleModels.length) }))}</span>` : "")
     : `<span class="hourly-placeholder">${escapeHTML(t("hourly.noModels"))}</span>`;
@@ -1049,6 +1195,20 @@ function renderOverviewSummary(summary) {
   totalNode.classList.remove("loading");
   const usage = summary.usage || emptyUsage();
   $("#overviewTokenModes").innerHTML = modeDetail(summary);
+  const { regular, fast, unknown: unknownUsage } = modesFor(summary);
+  const unknown = usageTotal(unknownUsage);
+  $("#overviewModeBar").hidden = !total;
+  const parts = [Math.max(0, usageTotal(regular) - unknown), usageTotal(fast), unknown];
+  $$("#overviewModeBar i").forEach((part, index) => {
+    part.style.width = total ? `${parts[index] / total * 100}%` : "0";
+  });
+  $("#modeCoverage").hidden = !total;
+  const share = total ? (total - unknown) / total : 0;
+  $("#modeCoverageLabel").textContent = t("mode.coverage", { share: formatPercent(share) });
+  const filterUnknown = $("#overviewUnknown");
+  filterUnknown.hidden = !unknown || state.filters.mode === "unknown";
+  filterUnknown.textContent = t("mode.showUnknown");
+  filterUnknown.title = t("mode.unknownNote", { tokens: fullToken(unknown) });
   $("#overviewTokenBreakdown").innerHTML = tokenMetrics(usage).map(({ key, label, text, title }) =>
     `<span>${escapeHTML(label)}<b id="overview${key}" title="${escapeHTML(title)}">${text}</b></span>`
   ).join("");
@@ -1059,10 +1219,23 @@ function renderOverviewSummary(summary) {
 function renderOverviewCost(cost) {
   const estimate = cost.summary || {};
   const costNode = $("#overviewCost");
+  costNode.classList.toggle("unpriced", !estimate.priced_tokens && estimateTokens(estimate) > 0);
   $("#overviewCostModes").textContent = costModes(estimate);
+  // Missing speed multipliers can leave a base estimate with no weighted
+  // component. Only show an additive decomposition with identical coverage.
+  const base = Number(estimate.standard_base_usd);
+  const premium = Number(estimate.fast_surcharge_usd);
+  const comparable = Number(estimate.priced_tokens) > 0 && !Number(estimate.unpriced_tokens)
+    && Math.abs(base + premium - Number(estimate.usd)) < 1e-8;
+  $("#costEquation").hidden = !comparable;
+  if (comparable) {
+    $("#overviewBase").textContent = formatUSD(base);
+    $("#overviewPremium").textContent = formatUSD(premium);
+  }
   costNode.textContent = estimateDisplay(estimate);
   costNode.classList.remove("loading");
-  $("#overviewCoverage").textContent = estimateLabel(estimate);
+  const partial = Number(estimate.priced_tokens) > 0 && Number(estimate.unpriced_tokens) > 0;
+  $("#overviewCoverage").textContent = (partial ? t("cost.partial") + " · " : "") + estimateLabel(estimate);
   $("#overviewCoverageBar").style.width = `${Math.max(0, Math.min(100, Number(estimate.coverage_ratio || 0) * 100))}%`;
   const reasons = reasonSummary(estimate);
   $("#overviewCostNote").textContent = costRulesDate(cost);
@@ -1094,7 +1267,6 @@ function renderPulse(allPoints) {
   belt.style.minWidth = points.length > 18 ? `${points.length * 38}px` : "100%";
   belt.innerHTML = points.map((point) => {
     const total = usageTotal(point.usage);
-    const height = total ? Math.max(5, total / max * 118) : 2;
     const selected = point.date === state.pulseDate;
     const date = dateFromKey(point.date);
     const label = t("dynamic.dayAria", { date: i18n.formatDate(date, { month: "long", day: "numeric" }), tokens: fullToken(total), estimate: estimateLabel(point.estimate) });
@@ -1133,6 +1305,7 @@ function renderPulse(allPoints) {
 }
 
 function renderPulseInspector(point) {
+  $("#viewPulseDetails").disabled = !point;
   if (!point) {
     for (const selector of ["#pulseDate", "#pulseTotal", "#pulseIO", "#pulseCost"]) $(selector).textContent = "—";
     return;
@@ -1168,7 +1341,12 @@ async function loadDaily({ preserve = false } = {}) {
   const bounds = monthBounds();
   $("#monthLabel").textContent = i18n.formatDate(state.monthCursor, { year: "numeric", month: "long" });
   syncDailyNavigator();
-  if (!preserve) $("#calendarGrid").innerHTML = `<div class="empty-state">${escapeHTML(t("dynamic.monthLoading"))}</div>`;
+  if (!preserve) {
+    state.monthReport = null;
+    $("#monthSummary").textContent = "";
+    $(".day-detail").hidden = true;
+    $("#calendarGrid").innerHTML = `<div class="empty-state">${escapeHTML(t("dynamic.monthLoading"))}</div>`;
+  }
   $("#view-daily").setAttribute("aria-busy", "true");
   try {
     const report = await api(apiURL("/api/v1/cost-estimate", { ...bounds, bucket: "day" }));
@@ -1195,9 +1373,16 @@ async function loadDaily({ preserve = false } = {}) {
     chooseDailySelection(report.points || []);
     syncDailyNavigator();
     renderCalendar(report);
+    $(".day-detail").hidden = !state.selectedDate;
     if (state.selectedDate) loadDailySelection(state.selectedDate);
   } catch (error) {
-    if (serial === state.requestSerial.daily) toast(t("dynamic.dailyError", { error: error.message }), true);
+    if (serial !== state.requestSerial.daily) return;
+    const message = t("dynamic.dailyError", { error: error.message });
+    $("#monthSummary").textContent = "";
+    $(".day-detail").hidden = true;
+    $("#calendarGrid").innerHTML = `<div class="empty-state">${escapeHTML(message)}</div>`;
+    state.monthReport = null;
+    toast(message, true);
   } finally {
     if (serial === state.requestSerial.daily) $("#view-daily").removeAttribute("aria-busy");
   }
@@ -1252,6 +1437,10 @@ function navigateDailyDate(value) {
     syncDailyNavigator();
     return;
   }
+  if (state.filters.date && state.filters.date !== value) {
+    clearDailyDateFilter();
+    state.monthReport = null;
+  }
   const sameMonth = parsed.getFullYear() === state.monthCursor.getFullYear() && parsed.getMonth() === state.monthCursor.getMonth();
   state.dailyInitialSelection = false;
   if (sameMonth && state.monthReport) {
@@ -1262,6 +1451,18 @@ function navigateDailyDate(value) {
   state.monthCursor = new Date(parsed.getFullYear(), parsed.getMonth(), 1);
   state.selectedDate = value;
   loadDaily();
+}
+
+// Tiny calendar cells need a four-character magnitude, with the full value
+// retained in the accessible label and the selected day inspector.
+function smallDayAmount(value) {
+  for (const [scale, unit] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]) {
+    if (value >= scale * .9995) {
+      const n = value / scale;
+      return n.toFixed(n < 9.95 ? 1 : 0) + unit;
+    }
+  }
+  return fullToken(value);
 }
 
 function renderCalendar(report) {
@@ -1282,7 +1483,7 @@ function renderCalendar(report) {
     const selected = date === state.selectedDate;
     const hasCost = Number(point.estimate?.priced_tokens || 0) > 0;
     const aria = t("dynamic.calendarDayAria", { day: i18n.formatNumber(day), tokens: fullToken(total), estimate: estimateLabel(point.estimate) });
-    cells.push(`<button class="calendar-day pressable ${selected ? "selected" : ""} ${date === today ? "today" : ""} ${total ? "" : "zero"}" type="button" role="gridcell" data-calendar-date="${date}" aria-selected="${selected}" tabindex="${selected ? "0" : "-1"}" aria-label="${escapeHTML(`${aria} / ${modeText(point)}`)}"><span class="day-number">${i18n.formatNumber(day)}</span>${hasCost ? '<i class="cost-marker" aria-hidden="true"></i>' : ""}<span class="day-usage" aria-hidden="true"><i style="--day-strength:${strength}%"></i></span><span class="day-amount">${formatToken(usageTotal(point.usage))}</span><small class="day-fast-amount">${usageTotal(modesFor(point).ultrafast) ? t("mode.accelerated") : "Fast"} ${formatToken(usageTotal(modesFor(point).fast))}</small></button>`);
+    cells.push(`<button class="calendar-day pressable ${selected ? "selected" : ""} ${date === today ? "today" : ""} ${total ? "" : "zero"}" type="button" role="gridcell" data-calendar-date="${date}" aria-selected="${selected}" tabindex="${selected ? "0" : "-1"}" aria-label="${escapeHTML(`${aria} / ${modeText(point)}`)}"><span class="day-number">${i18n.formatNumber(day)}</span>${hasCost ? '<i class="cost-marker" aria-hidden="true"></i>' : ""}<span class="day-usage" aria-hidden="true"><i style="--day-strength:${strength}%"></i></span><span class="day-amount"><span>${formatToken(total)}</span><span>${smallDayAmount(total)}</span></span><small class="day-fast-amount">${usageTotal(modesFor(point).ultrafast) ? t("mode.accelerated") : "Fast"} ${formatToken(usageTotal(modesFor(point).fast))}</small></button>`);
   }
   while (cells.length % 7) cells.push(`<span class="calendar-blank" aria-hidden="true"></span>`);
   const grid = $("#calendarGrid");
@@ -1309,7 +1510,20 @@ function calendarKeydown(event) {
   target?.focus();
 }
 
+function clearDailyDateFilter() {
+  if (!state.filters.date) return;
+  delete state.filters.date;
+  renderFilterChips();
+  syncFilterForm();
+}
+
 function selectCalendarDate(date) {
+  if (date && state.filters.date && date !== state.filters.date) {
+    clearDailyDateFilter();
+    state.selectedDate = date;
+    loadDaily();
+    return;
+  }
   if (!date || date === state.selectedDate) {
     syncDailyNavigator();
     return;
@@ -1336,7 +1550,10 @@ async function loadDailySelection(date) {
     if (serial !== state.requestSerial.day || date !== state.selectedDate) return;
     renderDayDetail(report.points?.find((item) => item.date === date) || point, report);
   } catch (error) {
-    if (serial === state.requestSerial.day) toast(t("dynamic.selectedError", { error: error.message }), true);
+    if (serial !== state.requestSerial.day || date !== state.selectedDate) return;
+    const message = t("dynamic.selectedError", { error: error.message });
+    $("#dayModels").innerHTML = `<div class="empty-state">${escapeHTML(message)}</div>`;
+    toast(message, true);
   }
 }
 
@@ -1363,7 +1580,7 @@ function renderDayDetail(point, report, loadingModels = false) {
   ).join("");
   $("#dayCost").textContent = estimateDisplay(estimate);
   $("#dayCost").title = costModes(estimate);
-  $("#dayCoverage").textContent = `${estimateLabel(estimate)} · ${costModes(estimate)}`;
+  $("#dayCoverage").textContent = [estimateLabel(estimate), costModes(estimate)].filter(Boolean).join(" · ");
   if (loadingModels) {
     $("#dayModels").innerHTML = `<div class="empty-state">${escapeHTML(t("dynamic.modelsLoading"))}</div>`;
     $("#dayModelCount").textContent = "";
@@ -1382,51 +1599,90 @@ async function loadBreakdown({ preserve = false } = {}) {
   if (!preserve) $("#detailBreakdown").innerHTML = `<div class="empty-state">${escapeHTML(t("dynamic.breakdownLoading", { dimension: dimensionLabel(dimension) }))}</div>`;
   $("#breakdownPanel").setAttribute("aria-busy", "true");
   try {
-    const breakdown = await api(apiURL("/api/v1/breakdown", { ...bounds, dimension, limit: 100 }));
+    const breakdown = await api(apiURL("/api/v1/breakdown", { ...bounds, dimension, limit: 100, q: state.sessionSearch }));
     if (serial !== state.requestSerial.breakdown) return;
-    renderBreakdown(breakdown.items || [], dimension);
+    renderBreakdown(breakdown, dimension);
   } catch (error) {
-    if (serial === state.requestSerial.breakdown) toast(t("dynamic.breakdownError", { error: error.message }), true);
+    if (serial !== state.requestSerial.breakdown) return;
+    const message = t("dynamic.breakdownError", { error: error.message });
+    $("#breakdownMeta").textContent = "";
+    $("#breakdownMeta").removeAttribute("title");
+    $("#detailBreakdown").innerHTML = `<div class="empty-state">${escapeHTML(message)}</div>`;
+    toast(message, true);
   } finally {
     if (serial === state.requestSerial.breakdown) $("#breakdownPanel").removeAttribute("aria-busy");
   }
 }
 
-async function loadSessions({ preserve = false } = {}) {
+async function loadSessions({ preserve = false, retry = true } = {}) {
   const serial = ++state.requestSerial.sessions;
   const estimateSerial = ++state.requestSerial.estimates;
   const bounds = rangeBounds(state.detailRange);
-  const query = { ...bounds, limit: 100, compact: 1, q: state.sessionSearch };
   const tree = state.sessionView === "tree";
-  const filterKey=JSON.stringify({query,filters:state.filters});
-  if(state.treeFilterKey!==filterKey) {state.treeFilterKey=filterKey;state.treeOffset=0;}
-  const rowsURL = apiURL(tree ? "/api/v1/session-tree" : "/api/v1/sessions", { ...query, ...(tree ? {limit:20,offset:state.treeOffset} : {include_estimate:0}) });
-  const estimatesURL = apiURL("/api/v1/session-estimates", query);
+  const size = SESSION_PAGE_SIZE[state.sessionView];
+  const query = { ...bounds, compact: 1, q: state.sessionSearch };
+  const key = JSON.stringify([query, state.filters, state.sessionView]);
+  if (key !== state.sessionQueryKey) {
+    state.sessionQueryKey = key;
+    state.sessionOffset = 0;
+  }
+  const offset = state.sessionOffset;
+  // An extra row tells us if another page exists, without an unbounded COUNT.
+  // Request estimates with the same key to reuse the server-side row cache.
+  const page = { ...query, limit: tree ? size : size + 1, offset };
+  const rowsURL = tree ? apiURL("/api/v1/session-tree", page)
+    : apiURL("/api/v1/sessions", { ...page, include_estimate: 0 });
+  const estimatesURL = apiURL("/api/v1/session-estimates", page);
   if (!preserve) $("#sessionRows").innerHTML = `<div class="empty-state">${escapeHTML(t("details.sessionsLoading"))}</div>`;
   $("#sessionsPanel").setAttribute("aria-busy", "true");
+  $("#treePrevious").disabled = true;
+  $("#treeNext").disabled = true;
   try {
     const sessions = await api(rowsURL);
     if (serial !== state.requestSerial.sessions) return;
-    const items = sessions.items || [];
+    const rows = sessions.items || [];
+    if (!rows.length && offset > 0) {
+      state.sessionOffset = 0;
+      return loadSessions();
+    }
+    const items = tree ? rows : rows.slice(0, size);
     state.treeItems = items;
     renderSessions(items, { estimatesPending: !tree && items.length > 0 });
-    $("#treePagination").hidden = !tree;
-    $("#treePrevious").disabled = state.treeOffset === 0;
-    $("#treeNext").disabled = state.treeOffset + 20 >= Number(sessions.root_count || 0);
-    $("#treeCount").textContent = t("tree.roots",{count:sessions.root_count||0});
-    if (!tree && items.length) loadSessionEstimates(estimatesURL, serial, estimateSerial, sessions.data_revision);
+    const rootCount = Number(sessions.root_count || 0);
+    const hasNext = tree ? offset + size < rootCount : rows.length > size;
+    $("#treePagination").hidden = !tree && !offset && !hasNext;
+    $("#treeScope").hidden = !tree;
+    $("#treePrevious").disabled = !offset;
+    $("#treeNext").disabled = !hasNext;
+    const first = items.length ? offset + 1 : 0;
+    const last = tree ? Math.min(rootCount, offset + size) : offset + items.length;
+    const position = t("details.page", { start: fullToken(first), end: fullToken(last) });
+    $("#treeCount").textContent = tree
+      ? [items.length && position, t("tree.roots", {count: fullToken(rootCount)})].filter(Boolean).join(" · ")
+      : position;
+    if (!tree && items.length) loadSessionEstimates(estimatesURL, serial, estimateSerial, sessions.data_revision, retry);
   } catch (error) {
-    if (serial === state.requestSerial.sessions) toast(t("dynamic.sessionsError", { error: error.message }), true);
+    if (serial !== state.requestSerial.sessions) return;
+    $("#treePrevious").disabled = !offset;
+    const message = t("dynamic.sessionsError", { error: error.message });
+    if (!preserve) $("#sessionRows").innerHTML = `<div class="empty-state">${escapeHTML(message)}</div>`;
+    toast(message, true);
   } finally {
     if (serial === state.requestSerial.sessions) $("#sessionsPanel").removeAttribute("aria-busy");
   }
 }
 
-async function loadSessionEstimates(url, sessionSerial, estimateSerial, revision) {
+async function loadSessionEstimates(url, sessionSerial, estimateSerial, revision, retry) {
   try {
     const payload = await api(url);
     if (sessionSerial !== state.requestSerial.sessions || estimateSerial !== state.requestSerial.estimates) return;
-    if (revision != null && payload.data_revision != null && revision !== payload.data_revision) { invalidateDataCache(); return loadSessions({preserve:true}); }
+    if (revision != null && payload.data_revision != null && revision !== payload.data_revision) {
+      invalidateDataCache();
+      if (retry) return loadSessions({ preserve: true, retry: false });
+      markSessionEstimatesUnavailable();
+      toast(t("details.ledgerMismatch"), true);
+      return;
+    }
     patchSessionEstimates(payload.items || []);
   } catch (error) {
     if (sessionSerial !== state.requestSerial.sessions || estimateSerial !== state.requestSerial.estimates) return;
@@ -1436,16 +1692,27 @@ async function loadSessionEstimates(url, sessionSerial, estimateSerial, revision
 }
 
 async function loadDetails({ preserve = false, breakdown = true, sessions = true } = {}) {
+  const bounds = rangeBounds(state.detailRange);
+  const scope = [state.filters.date || bounds.label, measurementTimezone];
+  if (state.sessionSearch) scope.push(t("details.filtered", {term: state.sessionSearch}));
+  $("#detailScope").textContent = scope.join(" · ");
   const tasks = [];
   if (breakdown) tasks.push(loadBreakdown({ preserve }));
   if (sessions) tasks.push(loadSessions({ preserve }));
   await Promise.all(tasks);
 }
 
-function renderBreakdown(items, dimension) {
+function renderBreakdown(breakdown, dimension) {
+  const items = breakdown.items || [];
   const container = $("#detailBreakdown");
-  const total = items.reduce((sum, item) => sum + usageTotal(item.usage), 0);
-  $("#breakdownMeta").textContent = items.length ? t("dynamic.breakdownMeta", { count: i18n.formatNumber(items.length), tokens: formatToken(total) }) : t("common.noData");
+  const subtotal = items.reduce((sum, item) => sum + usageTotal(item.usage), 0);
+  const remaining = Math.max(0, Number(breakdown.total_groups || items.length) - items.length);
+  const total = Number(breakdown.total_tokens ?? subtotal);
+  const metaKey = remaining ? "details.searchResult" : "dynamic.breakdownMeta";
+  $("#breakdownMeta").textContent = items.length
+    ? t(metaKey, { count: i18n.formatNumber(items.length), tokens: formatToken(total) })
+    : t("common.noData");
+  $("#breakdownMeta").title = `${fullToken(total)} Token`;
   if (!items.length) {
     container.innerHTML = `<div class="empty-state">${escapeHTML(t("dynamic.breakdownEmpty", { dimension: dimensionLabel(dimension) }))}</div>`;
     return;
@@ -1454,18 +1721,29 @@ function renderBreakdown(items, dimension) {
   const canFilter = dimension !== "thread";
   container.innerHTML = items.map((item) => {
     const totalTokens = usageTotal(item.usage);
-    const active = state.filters[dimension] === item.key;
+    const label = item.key || t("details.missing");
+    const active = item.key ? state.filters[dimension] === item.key : state.filters.empty === dimension;
     const title = active
       ? t("dynamic.drillCancelTitle", { dimension: dimensionLabel(dimension) })
       : t("dynamic.drillTitle", { dimension: dimensionLabel(dimension) });
     const aria = active
-      ? t("dynamic.drillCancelAria", { value: item.key })
-      : t("dynamic.drillAria", { value: item.key });
-    return `<div class="breakdown-row"><span class="breakdown-name" title="${escapeHTML(item.key)}">${escapeHTML(item.key)}</span><span class="breakdown-track" aria-hidden="true"><i style="width:${Math.max(1, totalTokens / max * 100)}%"></i></span><span class="breakdown-value" title="${fullToken(totalTokens)} Token">${formatToken(usageTotal(item.usage))}<small class="mode-fast">${acceleratedText(item)}</small></span>${canFilter ? `<button class="breakdown-filter pressable ${active ? "active" : ""}" type="button" data-drill-value="${escapeHTML(item.key)}" title="${escapeHTML(title)}" aria-label="${escapeHTML(aria)}" aria-pressed="${active}">${active ? "×" : "＋"}</button>` : "<span></span>"}</div>`;
+      ? t("dynamic.drillCancelAria", { value: label })
+      : t("dynamic.drillAria", { value: label });
+    return `<div class="breakdown-row"><span class="breakdown-name" title="${escapeHTML(label)}">${escapeHTML(label)}</span><span class="breakdown-track" aria-hidden="true"><i style="width:${Math.max(1, totalTokens / max * 100)}%"></i></span><span class="breakdown-value" title="${fullToken(totalTokens)} Token">${formatToken(usageTotal(item.usage))}<small class="mode-fast">${acceleratedText(item)}</small></span>${canFilter ? `<button class="breakdown-filter pressable ${active ? "active" : ""}" type="button" data-drill-value="${escapeHTML(item.key)}" title="${escapeHTML(title)}" aria-label="${escapeHTML(aria)}" aria-pressed="${active}">${active ? "×" : "＋"}</button>` : "<span></span>"}</div>`;
   }).join("");
+  if (remaining) {
+    const other = Math.max(0, total - subtotal);
+    container.insertAdjacentHTML("beforeend", `<div class="group-remainder"><span>${t("details.others")} (${fullToken(remaining)})</span><strong>${fullToken(other)} Token</strong></div>`);
+  }
   $$('[data-drill-value]', container).forEach((button) => button.addEventListener("click", () => {
-    if (state.filters[dimension] === button.dataset.drillValue) delete state.filters[dimension];
-    else state.filters[dimension] = button.dataset.drillValue;
+    const value = button.dataset.drillValue;
+    const selected = button.getAttribute("aria-pressed") === "true";
+    delete state.filters[dimension];
+    if (state.filters.empty === dimension) delete state.filters.empty;
+    if (!selected) {
+      if (value) state.filters[dimension] = value;
+      else state.filters.empty = dimension;
+    }
     renderFilterChips();
     syncFilterForm();
     resetDataSelections();
@@ -1474,9 +1752,8 @@ function renderBreakdown(items, dimension) {
 }
 
 function sessionEstimatePresentation(estimate = {}) {
-  const totalEstimateTokens = estimateTokens(estimate);
   const pricedTokens = Number(estimate.priced_tokens || 0);
-  const cost = totalEstimateTokens && !pricedTokens ? t("dynamic.unpriced") : estimateDisplay(estimate);
+  const cost = estimateDisplay(estimate);
   const partialCoverage = pricedTokens > 0 && Number(estimate.coverage_ratio || 0) < 1
     ? formatPercent(estimate.coverage_ratio) : "";
   const title = [estimateLabel(estimate), costModes(estimate), reasonSummary(estimate)].filter(Boolean).join(" · ");
@@ -1540,21 +1817,37 @@ function renderSessions(items, { estimatesPending = false } = {}) {
   }
   container.innerHTML = items.map((item) => {
     const presentation = sessionEstimatePresentation(item.estimate || {});
+    const models = (item.models?.length ? item.models : [item.model]).map(name => name || t("common.unknownModel"));
+    const model = models.length > 1
+      ? t("details.mixed", {name: models[0], count: models.length, more: models.length - 1})
+      : models[0];
+    const subtree = tree && item.children && item.subtree_estimate
+      ? sessionEstimatePresentation(item.subtree_estimate) : null;
+    const subtotal = subtree
+      ? `<small class="tree-subtotal tree-cost" title="${escapeHTML(subtree.title)}">${t("tree.subtotal")} ${escapeHTML(subtree.cost)}${subtree.partialCoverage ? " · " + subtree.partialCoverage : ""}</small>` : "";
     const active = state.filters.session_id === item.session_id;
     const costCell = estimatesPending
       ? `<div class="session-metric session-cost pending" data-session-cost aria-busy="true"><small class="session-mobile-label">API</small><strong>${escapeHTML(t("details.costPending"))}</strong></div>`
-      : `<div class="session-metric session-cost" data-session-cost title="${escapeHTML(presentation.title)}"><small class="session-mobile-label">API</small><strong>${escapeHTML(presentation.cost)}</strong>${presentation.partialCoverage ? `<small>${escapeHTML(presentation.partialCoverage)}</small>` : ""}</div>`;
+      : `<div class="session-metric session-cost" data-session-cost title="${escapeHTML(presentation.title)}"><small class="session-mobile-label">API</small><strong>${escapeHTML(presentation.cost)}</strong>${presentation.partialCoverage ? `<small>${escapeHTML(presentation.partialCoverage)}</small>` : ""}${subtotal}</div>`;
     return `<article class="session-row ${tree ? "task-tree-row" : ""}" style="--task-depth:${Math.min(item.depth||0,6)}" data-session-id="${escapeHTML(item.session_id)}">
     <div class="session-cell task-name">${tree && item.children ? `<button type="button" class="tree-toggle pressable" data-tree-toggle="${escapeHTML(item.session_id)}" aria-expanded="${!state.treeCollapsed.has(item.session_id)}" aria-label="${escapeHTML(t("tree.toggle", {title:item.title || item.session_id}))}">${state.treeCollapsed.has(item.session_id) ? "＋" : "−"}</button>` : ""}<strong title="${escapeHTML(item.title || item.session_id)}">${escapeHTML(item.title || t("dynamic.untitledThread"))}</strong><small title="${escapeHTML(item.session_id)}">${escapeHTML(shortId(item.session_id))}</small>${tree ? `<small class="tree-note">${escapeHTML(item.context_only ? t("tree.context") : t("tree.own"))}${item.relationship_status ? ` · ${escapeHTML(t(`tree.${item.relationship_status}`))}` : ""}${item.forked_from_id ? ` · ${escapeHTML(t("tree.fork", {id:shortId(item.forked_from_id)}))}` : ""}</small>` : ""}</div>
     <div class="session-cell"><span title="${escapeHTML(item.project_path || t("common.notRecorded"))}">${escapeHTML(shortPath(item.project_path))}</span><small title="${escapeHTML(item.project_path || "")}">${escapeHTML(item.project_path || t("common.notRecorded"))}</small></div>
-    <div class="session-cell"><strong title="${escapeHTML(item.model || t("common.unknownModel"))}">${escapeHTML(item.model || t("common.unknownModel"))}</strong><span>${escapeHTML(item.source || t("common.unknownSource"))}</span></div>
-    <div class="session-cell"><span class="agent-badge">${escapeHTML(item.agent_type || "main")}</span><span class="confidence-badge ${escapeHTML(item.confidence)}">${confidenceLabel(item.confidence)}</span></div>
+    <div class="session-cell"><strong title="${escapeHTML(models.join(" · "))}">${escapeHTML(model)}</strong><span>${escapeHTML(item.source || t("common.unknownSource"))}</span></div>
+    <div class="session-cell"><span class="agent-badge">${escapeHTML(item.agent_type || "main")}</span><span class="confidence-badge ${escapeHTML(item.confidence)}">${escapeHTML(confidenceLabel(item.confidence))}</span></div>
     <div class="session-metric session-token" title="${fullToken(usageTotal(item.usage))} Token"><small class="session-mobile-label">${t("mode.totalTokens")}</small><strong>${formatToken(usageTotal(item.usage))}</strong><div class="mode-row-detail">${modeDetail(item,true)}</div>${tree && item.children ? `<small class="tree-subtotal" title="${fullToken(usageTotal(item.subtree_usage))}">${escapeHTML(t("tree.subtotal"))} ${formatToken(usageTotal(item.subtree_usage))}</small>` : ""}</div>
     ${costCell}
     <div class="session-cell"><span>${escapeHTML(localTime(item.last_usage))}</span></div>
-    <button class="session-filter pressable ${active ? "active" : ""}" type="button" data-session-filter="${escapeHTML(item.session_id)}" aria-pressed="${active}">${escapeHTML(t(active ? "details.cancelSessionFilter" : "details.onlySession"))}</button>
+    <div class="session-actions">
+      <button class="analyze-task pressable" type="button" data-analyze-task="${escapeHTML(item.session_id)}" aria-label="${escapeHTML(t("drill.taskAria", {task: item.title || item.session_id}))}">${t("drill.task")}</button>
+      <button class="session-filter pressable ${active ? "active" : ""}" type="button" data-session-filter="${escapeHTML(item.session_id)}" aria-pressed="${active}">${escapeHTML(t(active ? "details.cancelSessionFilter" : "details.onlySession"))}</button>
+    </div>
   </article>`;
   }).join("");
+  $$('[data-analyze-task]', container).forEach(button => button.addEventListener("click", () => {
+    openTaskAnalysis(button.dataset.analyzeTask);
+    switchView("analytics");
+    $("#tab-analytics").focus({ preventScroll: true });
+  }));
   $$('[data-tree-toggle]', container).forEach(button => button.addEventListener("click", () => {const id=button.dataset.treeToggle;if(state.treeCollapsed.has(id)) state.treeCollapsed.delete(id);else state.treeCollapsed.add(id);renderSessions(state.treeItems);const toggle=$$('[data-tree-toggle]',container).find(b=>b.dataset.treeToggle===id);toggle?.focus();}));
   $$('[data-session-filter]', container).forEach((button) => button.addEventListener("click", () => {
     if (state.filters.session_id === button.dataset.sessionFilter) delete state.filters.session_id;
@@ -1572,10 +1865,11 @@ function applySessionSearch() {
   $("#sessionSearchClear").classList.toggle("hidden", !value);
   if (value === state.sessionSearch) return;
   state.sessionSearch = value;
-  loadSessions();
+  if (state.view === "details") loadDetails();
 }
 
 async function loadCurrentView(options = {}) {
+  if (state.view === "analytics") return loadAnalytics(options);
   if (state.view === "daily") return loadDaily(options);
   if (state.view === "details") return loadDetails(options);
   return loadOverview(options);
@@ -1587,6 +1881,8 @@ function switchView(next) {
   const nextPanel = $(`[data-view-panel="${next}"]`);
   const preserve = Boolean(state.viewVisited[next]);
   state.view = next;
+  syncRangeControls();
+  window.scrollTo({ top: 0, behavior: "instant" });
   $$('.nav-tab').forEach((tab) => {
     const selected = tab.dataset.view === next;
     tab.classList.toggle("active", selected);
@@ -1631,7 +1927,10 @@ async function loadWarnings() {
       const period = occurrences > 1 ? t("warning.firstSeenMany", { time: localTime(firstSeen), count: fullToken(occurrences) }) : t("warning.firstSeen");
       const key = `warning.${item.kind}`;
       const label = t(key) === key ? item.kind : t(key);
-      return `<article class="warning-row"><time>${escapeHTML(t("warning.recent", { time: localTime(item.created_at) }))}<small>${escapeHTML(period)}</small></time><code title="${escapeHTML(item.kind)}">${escapeHTML(label)}</code><details><summary>${escapeHTML(t("warning.raw"))}</summary><p title="${escapeHTML(item.path || "")}">${escapeHTML(item.detail)}</p></details></article>`;
+      const fileState = ["blocked","history"].includes(item.file_state) ? item.file_state : "";
+      const filename = (item.path || "").split(/[\\/]/).pop().replace(/[\da-f]{8}-[\da-f-]{22}([\da-f]{6})/ig, "…$1");
+      const fileInfo = fileState ? `<p class="warning-file">${escapeHTML(t("warning." + fileState))} · ${escapeHTML(filename)}</p>` : "";
+      return `<article class="warning-row${fileState === "history" ? " informational" : ""}"><time>${escapeHTML(t("warning.recent", { time: localTime(item.created_at) }))}<small>${escapeHTML(period)}</small></time><code title="${escapeHTML(item.kind)}">${escapeHTML(label)}</code>${fileInfo}<details><summary>${escapeHTML(t("warning.raw"))}</summary><p>${escapeHTML(item.detail)}</p>${item.path ? `<p>${escapeHTML(item.path)}</p>` : ""}</details></article>`;
     }).join("") : `<div class="empty-state">${escapeHTML(t("warning.none"))}</div>`;
   } catch (error) {
     container.innerHTML = `<div class="empty-state">${escapeHTML(error.message)}</div>`;
@@ -1640,7 +1939,26 @@ async function loadWarnings() {
 
 function setExportLinks() {
   const query = { ...currentBounds() };
+  const canChooseDay = state.view === "daily" && state.selectedDate && !state.filters.date;
+  $("#exportDayChoice").hidden = !canChooseDay;
+  if (canChooseDay && $("#exportDay").checked) {
+    query.since = state.selectedDate;
+    query.until = dateKey(addDays(state.selectedDate, 1));
+  }
   if (state.view === "details" && state.sessionSearch) query.q = state.sessionSearch;
+  $("#exportRange").textContent = state.filters.date ||
+    (query.since && query.until ? spanLabel(query.since, query.until) : rangeLabel("all"));
+  const scope = [t("export.allRows", {zone: measurementTimezone})];
+  if (query.q) scope.push(t("details.filtered", {term: query.q}));
+  if (state.view === "analytics") {
+    if (analysisState.task) {
+      query.task = analysisState.task;
+      scope.push(t("export.selectedTask", { id: query.task }));
+    } else {
+      scope.push(t("export.analysisScope"));
+    }
+  }
+  $("#exportContext").textContent = scope.join(" · ");
   const csvPath = apiURL("/api/v1/export", { ...query, format: "csv" });
   const jsonPath = apiURL("/api/v1/export", { ...query, format: "json" });
   $("#exportCsv").href = window.CodexUsageDemo?.createExportURL?.("csv", csvPath) || csvPath;
@@ -1648,12 +1966,26 @@ function setExportLinks() {
 }
 
 async function openPricingDialog() {
+  const serial = ++state.requestSerial.pricing;
   openDialog($("#pricingDialog"));
+  // Saving replaces every override. Lock the form until the current set is loaded.
+  state.pricing = null;
+  $("#savePricing").disabled = $("#addOverride").disabled = $("#newOverrideModel").disabled = true;
+  $("#pricingMeta").textContent = t("pricing.loading");
+  $("#pricingCatalog").replaceChildren();
   $("#pricingOverrideList").innerHTML = `<div class="empty-state">${escapeHTML(t("pricing.loading"))}</div>`;
   try {
-    state.pricing = await api("/api/v1/pricing");
-    renderPricing(state.pricing);
+    const payload = await api("/api/v1/pricing");
+    if (serial !== state.requestSerial.pricing) return;
+    if (!Array.isArray(payload?.catalog) || !payload.overrides || typeof payload.overrides !== "object" || Array.isArray(payload.overrides)) {
+      throw new Error(t("details.costUnavailable"));
+    }
+    state.pricing = payload;
+    renderPricing(payload);
+    $("#savePricing").disabled = $("#addOverride").disabled = $("#newOverrideModel").disabled = false;
   } catch (error) {
+    if (serial !== state.requestSerial.pricing) return;
+    $("#pricingMeta").textContent = t("details.costUnavailable");
     $("#pricingOverrideList").innerHTML = `<div class="empty-state">${escapeHTML(error.message)}</div>`;
   }
 }
@@ -1661,6 +1993,7 @@ async function openPricingDialog() {
 function renderPricing(payload) {
   const unpriced = payload.unpriced_models || [];
   $("#pricingMeta").textContent = t("pricing.meta", { currency: payload.currency, date: payload.catalog_as_of, count: i18n.formatNumber(unpriced.length) });
+  $("#catalogSearch").value = "";
   renderCatalog(payload.catalog || []);
   const overrides = payload.overrides || {};
   const models = new Set([...unpriced.map((item) => item.key), ...Object.keys(overrides)]);
@@ -1668,19 +2001,44 @@ function renderPricing(payload) {
   const list = $("#pricingOverrideList");
   list.innerHTML = "";
   for (const model of models) {
-    if (!model) continue;
-    if (model === "未知") {
+    if (!model) {
       const tokens = observed.get(model) || 0;
       list.insertAdjacentHTML("beforeend", `<article class="override-card"><div class="override-card-head"><div><strong>${escapeHTML(t("pricing.unknownName"))}</strong><small>${escapeHTML(t("pricing.observed", { tokens: fullToken(tokens) }))}</small></div></div><p class="override-hint">${escapeHTML(t("pricing.unknownHint"))}</p></article>`);
       continue;
     }
-    appendOverrideCard(model, overrides[model], observed.get(model));
+    appendOverrideCard(model, Object.hasOwn(overrides, model) ? overrides[model] : null, observed.get(model));
   }
   if (!list.children.length) list.innerHTML = `<div class="empty-state">${escapeHTML(t("pricing.empty"))}</div>`;
 }
 
-function renderCatalog(catalog) {
-  $("#pricingCatalog").innerHTML = `<div class="catalog-row header"><span>${escapeHTML(t("pricing.catalogModel"))}</span><span>Input</span><span>Cached</span><span>Write</span><span>Output</span></div>${catalog.map((entry) => `<div class="catalog-row">${entry.source ? `<a href="${escapeHTML(entry.source)}" target="_blank" rel="noreferrer">${escapeHTML(entry.display_name)}</a>` : `<span>${escapeHTML(entry.display_name)}</span>`}<span>${escapeHTML(entry.input_usd_per_million)}</span><span>${escapeHTML(entry.cached_input_usd_per_million)}</span><span>${escapeHTML(entry.cache_write_input_usd_per_million || "—")}</span><span>${escapeHTML(entry.output_usd_per_million)}</span></div>`).join("")}`;
+function renderCatalog(catalog, query = "") {
+  const term = query.trim().toLowerCase();
+  const models = catalog.filter(entry =>
+    [entry.model, entry.display_name, ...(entry.aliases || [])].some(name => name.toLowerCase().includes(term)));
+  const fields = ["input", "cached_input", "cache_write_input", "output"];
+  const rates = entry => fields.map(field =>
+    `<span>${escapeHTML(entry[field + "_usd_per_million"] || "—")}</span>`).join("");
+  const factor = value => value ? `×${i18n.formatNumber(value)}` : "—";
+  const html = models.map(entry => {
+    const name = escapeHTML(entry.display_name);
+    const model = entry.source?.startsWith("https://")
+      ? `<a href="${escapeHTML(entry.source)}" target="_blank" rel="noreferrer">${name}</a>`
+      : `<span>${name}</span>`;
+    const long = entry.long_context;
+    const tier = long
+      ? `<div class="catalog-tier"><small>${t("pricing.longContext", { limit: fullToken(long.above_input_tokens) })}</small>${rates(long)}</div>` : "";
+    return `<article class="catalog-model">
+      <div class="catalog-row">${model}${rates(entry)}</div>
+      ${tier}
+      <div class="catalog-speed"><code>${escapeHTML(entry.model)}</code>
+        <b>Fast ${factor(entry.fast_multiplier)}</b><b>Ultrafast ${factor(entry.ultrafast_multiplier)}</b>
+      </div></article>`;
+  });
+  const header = ["pricing.catalogModel", "usage.input", "usage.cached", "usage.cacheWrite", "usage.output"]
+    .map(key => `<span>${escapeHTML(t(key))}</span>`).join("");
+  $("#pricingCatalog").innerHTML = models.length
+    ? `<div class="catalog-row header">${header}</div>` + html.join("")
+    : `<div class="empty-state">${t("common.noData")}</div>`;
 }
 
 function appendOverrideCard(model, override = null, observedTokens = null) {
@@ -1720,7 +2078,7 @@ function appendOverrideCard(model, override = null, observedTokens = null) {
 }
 
 function collectPricingOverrides() {
-  const overrides = {};
+  const overrides = Object.create(null);
   const decimal = /^\d+(?:\.\d{1,3})?$/;
   for (const card of $$('[data-pricing-model]', $("#pricingOverrideList"))) {
     const model = card.dataset.pricingModel.trim();
@@ -1806,13 +2164,56 @@ function tablistKeydown(event, tabs, activate) {
 }
 
 function setupEvents() {
-  $$("[data-session-view]").forEach(button=>button.addEventListener("click",()=>{state.sessionView=button.dataset.sessionView;state.treeOffset=0;$$("[data-session-view]").forEach(b=>{const selected=b===button;b.classList.toggle("selected",selected);b.setAttribute("aria-pressed",String(selected));});loadSessions();}));
-  $("#treePrevious").addEventListener("click",()=>{state.treeOffset=Math.max(0,state.treeOffset-20);loadSessions();});
-  $("#treeNext").addEventListener("click",()=>{state.treeOffset+=20;loadSessions();});
+  $$("[data-session-view]").forEach(button => button.addEventListener("click", () => {
+    if (button.dataset.sessionView === state.sessionView) return;
+    state.sessionView = button.dataset.sessionView;
+    $$("[data-session-view]").forEach(item => {
+      item.classList.toggle("selected", item === button);
+      item.setAttribute("aria-pressed", String(item === button));
+    });
+    loadSessions();
+  }));
+  for (const [id, direction] of [["#treePrevious", -1], ["#treeNext", 1]]) {
+    $(id).addEventListener("click", () => {
+      state.sessionOffset = Math.max(0, state.sessionOffset + direction * SESSION_PAGE_SIZE[state.sessionView]);
+      loadSessions();
+    });
+  }
+  $("#viewRangeDetails").addEventListener("click", () => openDetailRange(state.overviewRange));
+  $("#viewHourDetails").addEventListener("click", () => {
+    const point = state.hourlyPoints.find(p => p.date === state.hourlyPointDate);
+    if (point) openDetailRange("selection", { since: point.start.toISOString(), until: point.end.toISOString() });
+  });
+  $("#viewDayDetails").addEventListener("click", () => {
+    if (!state.selectedDate) return;
+    state.filters.date = state.selectedDate;
+    openDetailRange(state.overviewRange);
+  });
+  $("#viewPulseDetails").addEventListener("click", () => {
+    if (!state.pulseDate) return;
+    if (state.overviewRange === "custom" && !state.filters.date) {
+      const { since, until } = state.customRange;
+      const start = state.pulseDate + "T00:00";
+      const end = dateKey(addDays(state.pulseDate, 1)) + "T00:00";
+      openDetailRange("selection", { since: since > start ? since : start, until: until < end ? until : end });
+    } else {
+      state.filters.date = state.pulseDate;
+      openDetailRange(state.overviewRange);
+    }
+  });
   setupPressFeedback();
   setupDialogBehavior();
-  $$('.nav-tab').forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
-  $(".primary-nav").addEventListener("keydown", (event) => tablistKeydown(event, $$('.nav-tab'), (button) => switchView(button.dataset.view)));
+  const navigate = (button) => {
+    const next = button.dataset.view;
+    if (next === "analytics") {
+      clearTaskAnalysis();
+      if (state.view === "overview") state.detailRange = state.overviewRange;
+      if (state.view === next) return loadCurrentView();
+    }
+    switchView(next);
+  };
+  $$('.nav-tab').forEach(button => button.addEventListener("click", () => navigate(button)));
+  $(".primary-nav").addEventListener("keydown", (event) => tablistKeydown(event, $$('.nav-tab'), navigate));
   $("#brandButton").addEventListener("click", () => switchView("overview"));
   $$('[data-trend-view]').forEach((button) => button.addEventListener("click", () => switchTrendView(button.dataset.trendView)));
   $("#usageTrendPanel").querySelector('[role="tablist"]').addEventListener("keydown", (event) => tablistKeydown(event, $$('[data-trend-view]'), (button) => switchTrendView(button.dataset.trendView)));
@@ -1823,6 +2224,7 @@ function setupEvents() {
   enableNativeDatePicker($("#hourlyDatePicker"));
   $$('[data-overview-range]').forEach((button) => button.addEventListener("click", () => {
     state.overviewRange = button.dataset.overviewRange;
+    state.detailRange = state.overviewRange;
     if (state.overviewRange === "custom") openCustomRange();
     delete state.filters.date;
     resetDataSelections();
@@ -1875,11 +2277,13 @@ function setupEvents() {
   }));
   $(".dimension-tabs").addEventListener("keydown", (event) => tablistKeydown(event, $$('[data-dimension]'), (button) => button.click()));
   $("#previousMonth").addEventListener("click", () => {
+    clearDailyDateFilter();
     state.monthCursor = new Date(state.monthCursor.getFullYear(), state.monthCursor.getMonth() - 1, 1);
     state.selectedDate = "";
     loadDaily();
   });
   $("#nextMonth").addEventListener("click", () => {
+    clearDailyDateFilter();
     state.monthCursor = new Date(state.monthCursor.getFullYear(), state.monthCursor.getMonth() + 1, 1);
     state.selectedDate = "";
     loadDaily();
@@ -1895,6 +2299,7 @@ function setupEvents() {
   $("#applyFilters").addEventListener("click", applyFiltersFromForm);
   $("#filterForm").addEventListener("submit", (event) => { event.preventDefault(); applyFiltersFromForm(); });
   $("#resetFilters").addEventListener("click", () => {
+    $("#filterForm").setAttribute("data-reset", "");
     for (const meta of Object.values(FILTER_FIELDS)) $(meta.selector).value = "";
   });
   $("#clearFilters").addEventListener("click", clearAllFilters);
@@ -1939,8 +2344,19 @@ function setupEvents() {
   $("#newOverrideModel").addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); $("#addOverride").click(); }
   });
+  $("#catalogSearch").addEventListener("input", event => renderCatalog(state.pricing?.catalog || [], event.target.value));
   $("#savePricing").addEventListener("click", savePricing);
-  $("#exportButton").addEventListener("click", () => { setExportLinks(); openDialog($("#exportDialog")); });
+  $("#exportButton").addEventListener("click", () => {
+    if (state.view === "details") applySessionSearch();
+    $("#exportDay").checked = false;
+    setExportLinks();
+    openDialog($("#exportDialog"));
+  });
+  $("#exportDay").addEventListener("change", setExportLinks);
+  $("#retryConnection").addEventListener("click", () => {
+    $("#retryConnection").disabled = true;
+    pollStatus();
+  });
   const runScan = async (rebuild = false) => {
     const button = $("#scanButton");
     const rebuildButton = $("#confirmRebuild");
@@ -1963,11 +2379,17 @@ function setupEvents() {
       if (!rebuild && error.payload?.rebuild_required) {
         $("#rebuildDetail").textContent = error.payload.detail || error.message;
         openDialog($("#rebuildDialog"));
+        if (error.payload.result) {
+          invalidateDataCache();
+          state.filterOptions = null;
+          await loadStatus().catch(() => {});
+          await loadCurrentView();
+        }
       } else {
         toast(error.message, true);
       }
     } finally {
-      button.disabled = false;
+      button.disabled = state.disconnected || Boolean(state.status?.scanning);
       rebuildButton.disabled = false;
       $(".scan-icon").classList.remove("spin");
     }
@@ -2014,8 +2436,12 @@ async function pollStatus() {
       state.pendingDataRefresh = false;
       await loadCurrentView({ preserve: true });
     }
-  } catch {} finally {
+  } catch (error) {
+    // A failed status read already displayed the persistent reconnect banner.
+    if (!state.disconnected) toast(error.message, true);
+  } finally {
     statusPollRunning = false;
+    $("#retryConnection").disabled = false;
     scheduleStatusPoll();
   }
 }
@@ -2034,7 +2460,7 @@ async function boot() {
   setupEvents();
   renderFilterChips();
   const requestedView = location.hash.slice(1);
-  if (["daily", "details"].includes(requestedView)) {
+  if (["daily", "details", "analytics"].includes(requestedView)) {
     const initial = state.view;
     state.view = requestedView;
     state.viewVisited[requestedView] = true;

@@ -19,11 +19,17 @@ var modeBuckets = []struct{ name, predicate string }{
 	{"unknown", "e.service_mode='unknown'"},
 }
 
+// FILTER avoids accumulating zero for every token category in unrelated
+// modes. Preserve zero rather than NULL when a bucket has no events.
+func modeSum(column, predicate string) string {
+	return "COALESCE(SUM(e." + column + ") FILTER (WHERE " + predicate + "),0)"
+}
+
 var modeUsageSQL = func() string {
 	var columns []string
 	for _, bucket := range modeBuckets {
 		for _, column := range []string{"input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"} {
-			columns = append(columns, "COALESCE(SUM(CASE WHEN "+bucket.predicate+" THEN e."+column+" ELSE 0 END),0)")
+			columns = append(columns, modeSum(column, bucket.predicate))
 		}
 	}
 	return strings.Join(columns, ",")
@@ -70,6 +76,23 @@ func migrateServiceModes(ctx context.Context, tx *sql.Tx, version int) error {
 			}
 		}
 	}
+	// 表结构未变，用独立的元数据版本触发一次回填，不占用上游的下一版 schema。
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO meta(key,value) VALUES('thread_settings_backfill_v1','1')`)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted != 0 && version > 0 {
+		// 旧诊断日志可能已轮转，保留已有证据和原始记账游标。
+		for _, table := range []string{"mode_file_backfills", "diagnostic_cursors"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -106,10 +129,14 @@ func (s *Store) ModeForTurn(ctx context.Context, home, session, turn string) (mo
 }
 
 func modeRank(source string) int {
-	if strings.HasPrefix(source, "jsonl_turn_context") {
+	switch {
+	case strings.HasPrefix(source, "jsonl_turn_context"):
+		return 4
+	case source == "jsonl_thread_settings":
+		return 3
+	case strings.HasPrefix(source, "diagnostic_turn_input"):
 		return 2
-	}
-	if strings.HasPrefix(source, "diagnostic_turn_input") {
+	case strings.HasPrefix(source, "diagnostic_feedback_tags"):
 		return 1
 	}
 	return 0
@@ -161,8 +188,10 @@ func (s *Store) PutTurnModes(ctx context.Context, items []TurnMode) error {
 		if runtime.GOOS == "windows" {
 			homeExpr = "lower(codex_home)"
 		}
+		// 诊断只有轮次粒度，不能覆盖同一轮内先后生效的不同设置。
 		_, err = tx.ExecContext(ctx, `UPDATE usage_events SET service_mode=?,service_tier=?,mode_source=?
-			WHERE session_id=? AND turn_id=? AND `+homeExpr+`=?`, m.ServiceMode, m.ServiceTier, m.ModeSource, item.SessionID, item.TurnID, key)
+			WHERE session_id=? AND turn_id=? AND `+homeExpr+`=?
+			AND (? OR mode_source<>'jsonl_thread_settings')`, m.ServiceMode, m.ServiceTier, m.ModeSource, item.SessionID, item.TurnID, key, modeRank(m.ModeSource) > modeRank("jsonl_thread_settings"))
 		if err != nil {
 			return err
 		}

@@ -30,10 +30,13 @@ const (
 		AND e.reasoning_output_tokens<=e.output_tokens
 		AND (e.total_tokens=0 OR e.input_tokens+e.output_tokens=0
 			OR e.total_tokens=e.input_tokens+e.output_tokens)`
-	// Preserve per-event diagnostics and fractional Fast rounding. NULL groups
-	// only regular, safely summable events within the same pricing class.
-	pricingEventGroupSQL = `CASE WHEN e.service_mode IN ('fast','ultrafast') OR NOT (` + pricingAggregatableEventSQL + `) THEN e.id END`
-	pricingClassSQL      = `CASE
+	// The catalog validates integer and half-integer speed multipliers.
+	// All-even categories (including input minus cache) therefore have
+	// exact nano-USD products, even at a 2.5x rate. Keep odd categories
+	// separate to preserve per-event half-up rounding and invalid diagnostics.
+	pricingEventGroupSQL = `CASE WHEN (e.service_mode IN ('fast','ultrafast') AND
+  ((e.input_tokens | e.cached_input_tokens | e.cache_write_input_tokens | e.output_tokens) & 1) <> 0) OR NOT (` + pricingAggregatableEventSQL + `) THEN e.id END`
+	pricingClassSQL = `CASE
 		WHEN e.input_tokens=0 AND e.output_tokens=0 AND e.total_tokens>0 THEN 1
 		WHEN e.total_tokens=0 AND e.input_tokens+e.output_tokens>0 THEN 2
 		ELSE 0 END`
@@ -79,10 +82,26 @@ type FileCursor struct {
 	InheritedBaseline bool
 }
 
+// PendingForkSnapshot retains only the evidence needed to verify the first
+// snapshot when its referenced parent (or an ancestor) is restored later.
+type PendingForkSnapshot struct {
+	ThreadID   string           `json:"thread_id"`
+	EndOrdinal int64            `json:"end_ordinal"`
+	EndOffset  int64            `json:"end_offset"`
+	TurnID     string           `json:"turn_id"`
+	Current    model.TokenUsage `json:"current"`
+	Last       model.TokenUsage `json:"last"`
+}
+
 // AccountingState records the interpretation of total_token_usage separately
 // from the context turn, which may change before the next token snapshot.
 // LastTokenUsage belongs to the same snapshot as the cursor's cumulative usage.
 type AccountingState struct {
+	ForkBaseChecked bool                 `json:"fork_base_checked,omitempty"`
+	PendingFork     *PendingForkSnapshot `json:"pending_fork,omitempty"`
+	// 仅属于当前文件的读取位置，不能从会话的累计用量继承。
+	AppliedTier    string           `json:"applied_tier,omitempty"`
+	PendingTurnID  string           `json:"pending_turn_id,omitempty"`
 	LegacyHistory  bool             `json:"legacy_history,omitempty"`
 	Scope          string           `json:"scope,omitempty"`
 	LastTurnID     string           `json:"last_turn_id,omitempty"`
@@ -125,7 +144,8 @@ type HomeStatus struct {
 }
 
 type SessionRow struct {
-	Modes model.ModeUsage `json:"modes"`
+	Models []string        `json:"models,omitempty"`
+	Modes  model.ModeUsage `json:"modes"`
 	model.SessionInfo
 	Usage      model.TokenUsage `json:"usage"`
 	EventCount int64            `json:"event_count"`
@@ -589,12 +609,14 @@ func (s *Store) InsertEvent(ctx context.Context, event model.UsageEvent, originP
 		event.MachineID = s.machine.ID
 	}
 	event.ServiceMode = event.ServiceMode.Normalized()
-	if event.ModeSource == "unavailable" {
+	if event.ModeSource == "unavailable" || event.ModeSource == "jsonl_thread_settings" {
 		m, err := s.ModeForTurn(ctx, event.CodexHome, event.SessionID, event.TurnID)
 		if err != nil {
 			return false, err
 		}
-		event.ServiceMode = m
+		if modeRank(m.ModeSource) > modeRank(event.ModeSource) {
+			event.ServiceMode = m
+		}
 	}
 	event.Usage = event.Usage.Compatible()
 	if !event.Timestamp.IsZero() {
@@ -956,11 +978,11 @@ func (s *Store) PutSessionProgress(ctx context.Context, sessionID string, segmen
 }
 
 func (s *Store) ResetHistorical(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, commit, rollback, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollback()
 	for _, stmt := range []string{
 		`DELETE FROM usage_events`,
 		`DELETE FROM response_records`,
@@ -969,8 +991,10 @@ func (s *Store) ResetHistorical(ctx context.Context) error {
 		`DELETE FROM sessions`,
 		`DELETE FROM scan_state`,
 		`DELETE FROM warnings`,
-		`DELETE FROM meta WHERE key IN ('historical_rebuild_required','accounting_upgrade_note')`,
+		`DELETE FROM meta WHERE key IN ('historical_rebuild_required','accounting_upgrade_note','last_complete_scan')`,
 		`DELETE FROM mode_file_backfills`,
+		`DELETE FROM turn_service_modes WHERE mode_source GLOB 'jsonl_*'`,
+		`DELETE FROM diagnostic_cursors`,
 		`DELETE FROM relationship_backfills`,
 		`DROP TABLE IF EXISTS otel_series`,
 		`DROP TABLE IF EXISTS otel_coverage`,
@@ -979,10 +1003,7 @@ func (s *Store) ResetHistorical(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return commit()
 }
 
 // HistoricalRebuildReason reports a pending parser migration without changing
@@ -1041,7 +1062,7 @@ func (s *Store) Warnings(ctx context.Context, limit int) ([]model.Warning, error
 // or malformed-record warnings that may still describe an accounting gap.
 func (s *Store) ClearResolvedFileWarnings(ctx context.Context, path string) error {
 	_, err := s.writer().ExecContext(ctx, `DELETE FROM warnings
-		WHERE path=? AND kind IN ('rollout_rewritten','rollout_truncated','rollout_zstd')`, path)
+		WHERE path=? AND kind IN ('rollout_rewritten','rollout_truncated','rollout_zstd','rollout_scan','rollout_stat','fork_replay_detected','counter_scope_replay')`, path)
 	return err
 }
 
@@ -1054,6 +1075,9 @@ func (s *Store) UpdateScanState(ctx context.Context, home, stateDB string, files
 		return err
 	}
 	defer rollback()
+	if _, err := db.ExecContext(ctx, `DELETE FROM warnings WHERE kind='home_path' AND path=?`, home); err != nil {
+		return err
+	}
 	_, err = db.ExecContext(ctx, `DELETE FROM warnings
 		WHERE kind IN ('state_schema','state_rollout_missing')
 		AND (path=? OR path=(SELECT state_db FROM scan_state WHERE codex_home=?))
@@ -1176,12 +1200,12 @@ func (s *Store) Breakdown(ctx context.Context, filter model.Filter, dimension st
 	}
 	where, args := canonicalWhere(filter, "e")
 	args = append(args, limit)
-	query := fmt.Sprintf(`SELECT COALESCE(NULLIF(%s,''),'未知') AS item,
+	query := fmt.Sprintf(`SELECT COALESCE(%s,'') AS item,
 		COALESCE(SUM(e.input_tokens),0),COALESCE(SUM(e.cached_input_tokens),0),
 		COALESCE(SUM(e.cache_write_input_tokens),0),COALESCE(SUM(e.output_tokens),0),
 		COALESCE(SUM(e.reasoning_output_tokens),0),COALESCE(SUM(e.total_tokens),0),
-		COUNT(*),COUNT(DISTINCT NULLIF(e.session_id,'')),`+modeUsageSQL+`
-		FROM usage_events e WHERE %s GROUP BY item ORDER BY SUM(e.total_tokens) DESC LIMIT ?`, column, where)
+		COUNT(*),COUNT(DISTINCT NULLIF(e.session_id,'')),SUM(SUM(e.total_tokens)) OVER (),COUNT(*) OVER (),`+modeUsageSQL+`
+  FROM usage_events e WHERE %s GROUP BY item ORDER BY SUM(e.total_tokens) DESC, item LIMIT ?`, column, where)
 	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1192,7 +1216,7 @@ func (s *Store) Breakdown(ctx context.Context, filter model.Filter, dimension st
 		var item model.BreakdownItem
 		if err := rows.Scan(append([]any{&item.Key, &item.Usage.Input, &item.Usage.CachedInput,
 			&item.Usage.CacheWriteInput, &item.Usage.Output, &item.Usage.ReasoningOutput,
-			&item.Usage.Total, &item.Events, &item.Sessions}, modeUsageDest(&item.Modes)...)...); err != nil {
+			&item.Usage.Total, &item.Events, &item.Sessions, &item.TotalTokens, &item.TotalGroups}, modeUsageDest(&item.Modes)...)...); err != nil {
 			return nil, err
 		}
 		item.Modes.Complete(item.Usage)
@@ -1264,10 +1288,11 @@ func (s *Store) Sessions(ctx context.Context, filter model.Filter, limit, offset
 	var out []SessionRow
 	for rows.Next() {
 		var item SessionRow
+		var models string
 		var created, updated, last int64
 		var archived int
 		if err := rows.Scan(append([]any{&item.SessionID, &item.RolloutPath, &item.CodexHome,
-			&item.Title, &item.ProjectPath, &item.Model, &item.Source,
+			&item.Title, &item.ProjectPath, &item.Model, &models, &item.Source,
 			&item.ThreadSource, &item.AgentType, &item.CLIValue, &item.TokensUsed,
 			&created, &updated, &archived, &item.Usage.Input, &item.Usage.CachedInput,
 			&item.Usage.CacheWriteInput, &item.Usage.Output, &item.Usage.ReasoningOutput,
@@ -1275,6 +1300,10 @@ func (s *Store) Sessions(ctx context.Context, filter model.Filter, limit, offset
 			return nil, err
 		}
 		item.Modes.Complete(item.Usage)
+		if err := json.Unmarshal([]byte(models), &item.Models); err != nil {
+			return nil, err
+		}
+		item.SessionID = SessionKey(item.SessionID)
 		item.CreatedAt = timeFromUnix(created)
 		item.UpdatedAt = timeFromUnix(updated)
 		item.LastUsage = timeFromUnix(last)
@@ -1295,13 +1324,11 @@ func (s *Store) WalkSessionPricingAggregates(ctx context.Context, filter model.F
 		return fmt.Errorf("Session 费用估算最多支持 500 项")
 	}
 	where, args := canonicalWhere(filter, "e")
-	sessionExpr := "COALESCE(NULLIF(e.session_id,''),'jsonl-unknown')"
+	sessionExpr := "e.session_id"
 	placeholders := make([]string, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
 		placeholders = append(placeholders, "?")
-		if sessionID == "jsonl-unknown" {
-			sessionID = ""
-		}
+		sessionID = rawSessionID(sessionID)
 		args = append(args, sessionID)
 	}
 	where += " AND e.session_id IN (" + strings.Join(placeholders, ",") + ")"
@@ -1324,6 +1351,7 @@ func (s *Store) WalkSessionPricingAggregates(ctx context.Context, filter model.F
 			&event.Usage.Output, &event.Usage.ReasoningOutput, &event.Usage.Total); err != nil {
 			return err
 		}
+		event.SessionID = SessionKey(event.SessionID)
 		event.Timestamp = timeFromUnix(usageAt)
 		if err := fn(event); err != nil {
 			return err
@@ -1385,7 +1413,7 @@ func (s *Store) WalkPricingEvents(ctx context.Context, filter model.Filter, fn f
 }
 
 // WalkPricingAggregates emits one valid aggregate per local day and model.
-// Fast rows retain event boundaries so fractional multipliers round identically.
+// Fractional premiums retain event boundaries where rounding is possible.
 // Rows that are unsafe to aggregate remain individual so pricing diagnostics
 // are byte-for-byte equivalent to evaluating raw events.
 func (s *Store) WalkPricingAggregates(ctx context.Context, filter model.Filter, fn func(model.UsageEvent) error) error {
@@ -1470,15 +1498,21 @@ func scanUsageEvent(scanner usageEventScanner) (model.UsageEvent, error) {
 func (s *Store) Status(ctx context.Context) (Status, error) {
 	out := Status{Machine: s.machine, DatabasePath: s.path, AccountingMode: "jsonl_only", AccountingTimezone: s.Location().String()}
 	reader := s.reader()
+	var complete int64
 	err := reader.QueryRowContext(ctx, `SELECT
-		(SELECT value FROM meta WHERE key='data_revision'),
+        COALESCE((SELECT value FROM meta WHERE key='last_complete_scan'),0),
+        (SELECT value FROM meta WHERE key='data_revision'),
 		COALESCE((SELECT value FROM meta WHERE key='accounting_upgrade_note'),''),
 		(SELECT COUNT(*) FROM usage_events WHERE provenance='session_jsonl'),
 		(SELECT COUNT(*) FROM sessions),
 		(SELECT COUNT(*) FROM warnings WHERE `+actionableWarningSQL+`)`).
-		Scan(&out.DataRevision, &out.AccountingUpgradeNote, &out.EventCount, &out.SessionCount, &out.WarningCount)
+		Scan(&complete, &out.DataRevision, &out.AccountingUpgradeNote, &out.EventCount, &out.SessionCount, &out.WarningCount)
 	if err != nil {
 		return out, err
+	}
+	if complete > 0 {
+		value := timeFromUnix(complete)
+		out.LastScan = &value
 	}
 	out.ModeBackfill, err = s.DiagnosticProgress(ctx)
 	if err != nil {
@@ -1499,9 +1533,6 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 		if last > 0 {
 			value := timeFromUnix(last)
 			item.LastScan = &value
-			if out.LastScan == nil || value.After(*out.LastScan) {
-				out.LastScan = &value
-			}
 		}
 		out.CodexHomes = append(out.CodexHomes, item)
 	}
@@ -1552,6 +1583,13 @@ func canonicalWhere(filter model.Filter, alias string) (string, []any) {
 		}
 		parts = append(parts, alias+"."+column+"=?")
 		args = append(args, value)
+	}
+	if filter.SessionScope != "" {
+		parts = append(parts, alias+".session_id IN (SELECT value FROM json_each(?))")
+		args = append(args, filter.SessionScope)
+	}
+	if field := map[string]string{"model": "model", "source": "source", "agent_type": "agent_type", "project": "project_path"}[filter.Empty]; field != "" {
+		parts = append(parts, alias+"."+field+"=''")
 	}
 	switch filter.Mode {
 	case "regular":

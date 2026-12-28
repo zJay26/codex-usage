@@ -140,6 +140,7 @@ type Machine struct {
 }
 
 type Warning struct {
+	FileState   string    `json:"file_state,omitempty"`
 	ID          int64     `json:"id"`
 	CreatedAt   time.Time `json:"created_at"`
 	FirstSeen   time.Time `json:"first_seen"`
@@ -150,6 +151,9 @@ type Warning struct {
 }
 
 type Filter struct {
+	SessionScope string // internal server-constructed task membership
+
+	Empty      string // Match missing dimension values without colliding with real labels.
 	Mode       string
 	CostBasis  string
 	Since      time.Time
@@ -185,11 +189,13 @@ type Point struct {
 }
 
 type BreakdownItem struct {
-	Modes    ModeUsage  `json:"modes"`
-	Key      string     `json:"key"`
-	Usage    TokenUsage `json:"usage"`
-	Events   int64      `json:"events"`
-	Sessions int64      `json:"sessions"`
+	TotalTokens int64      `json:"-"`
+	TotalGroups int64      `json:"-"`
+	Modes       ModeUsage  `json:"modes"`
+	Key         string     `json:"key"`
+	Usage       TokenUsage `json:"usage"`
+	Events      int64      `json:"events"`
+	Sessions    int64      `json:"sessions"`
 }
 
 func ClassifyAgent(parts ...string) string {
